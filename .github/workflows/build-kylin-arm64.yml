@@ -297,14 +297,18 @@ jobs:
           OPENCODE_RUNE_DEB_RECOMMENDS: "libreoffice-writer, poppler-utils, python3, python3-docx, python3-pil"
         run: |
           set -euo pipefail
+          trap 'rc=$?; echo "::error::Build/package step failed at line $LINENO (exit=$rc)"' ERR
           apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
           if ! cargo build --locked -p opencode-desktop --profile "$PROFILE" 2>&1 | tee "$RUNNER_TEMP/cargo.log"; then
-            echo "::error::cargo build failed: $(grep -E 'error(\[|:)|panicked at' "$RUNNER_TEMP/cargo.log" | head -n 12 | tr '\r\n' ' ')"
+            err_tail=$(grep -E 'error(\[|:)|panicked at' "$RUNNER_TEMP/cargo.log" | head -n 12 | tr '\r\n' ' ' || true)
+            [ -n "$err_tail" ] || err_tail=$(tail -n 12 "$RUNNER_TEMP/cargo.log" | tr '\r\n' ' ' || true)
+            echo "::error::cargo build failed: $err_tail"
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/raw" "$RUNNER_TEMP/out"
           if ! bash apps/desktop/scripts/package-linux.sh "target/$PROFILE/opencode-desktop" "$RUNNER_TEMP/raw" 2>&1 | tee "$RUNNER_TEMP/pkg.log"; then
-            echo "::error::package-linux.sh failed: $(tail -n 12 "$RUNNER_TEMP/pkg.log" | tr '\r\n' ' ')"
+            pkg_tail=$(tail -n 12 "$RUNNER_TEMP/pkg.log" | tr '\r\n' ' ' || true)
+            echo "::error::package-linux.sh failed: $pkg_tail"
             exit 1
           fi
 
@@ -318,19 +322,20 @@ jobs:
           echo "=== .deb metadata ==="
           dpkg-deb --info "$deb_out"
           echo "=== .deb contents ==="
-          dpkg-deb --contents "$deb_out"
-          dpkg-deb --contents "$deb_out" | grep -Eq 'usr/bin/qujiang-ich-assistant$'
-          dpkg-deb --contents "$deb_out" | grep -Eq 'usr/share/qujiang-ich-assistant/opencode-cli$'
-          dpkg-deb --contents "$deb_out" | grep -E 'share/applications/.*-cpu\.desktop$'
+          deb_contents=$(dpkg-deb --contents "$deb_out")
+          printf '%s\n' "$deb_contents"
+          grep -Eq 'usr/bin/qujiang-ich-assistant$' <<< "$deb_contents"
+          grep -Eq 'usr/share/qujiang-ich-assistant/opencode-cli$' <<< "$deb_contents"
+          grep -E 'share/applications/.*-cpu\.desktop$' <<< "$deb_contents"
 
           verify_dir=$(mktemp -d "$RUNNER_TEMP/deb-verify.XXXXXXXX")
           dpkg-deb --extract "$deb_out" "$verify_dir"
           echo "=== Desktop binary dynamic check ==="
-          desktop_bin=$(find "$verify_dir/usr/bin" -maxdepth 1 -type f | head -n1)
+          desktop_bin=$(find "$verify_dir/usr/bin" -maxdepth 1 -type f | sort | sed -n '1p')
           readelf -d "$desktop_bin" | grep NEEDED || true
           echo "Desktop max GLIBC: $(readelf -V "$desktop_bin" | grep -Eo 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -uV | tail -n1 || echo none)"
           echo "=== Bundled CLI binary dynamic check ==="
-          cli_bin=$(find "$verify_dir/usr/share" -name opencode-cli -type f | head -n1)
+          cli_bin=$(find "$verify_dir/usr/share" -name opencode-cli -type f | sort | sed -n '1p')
           readelf -d "$cli_bin" | grep NEEDED || true
           echo "CLI max GLIBC: $(readelf -V "$cli_bin" | grep -Eo 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -uV | tail -n1 || echo none)"
           rm -rf "$verify_dir"
