@@ -26,6 +26,74 @@ PROFILE_LABELS = {
     "fast": "ICH Fast Profile",
 }
 
+DEFAULT_AGENT_BY_ROLE = {
+    "editor": "activity-doc",
+    "reviewer": "reviewer",
+    "readonly": "archive",
+    "admin": "activity-doc",
+}
+
+
+def default_agent_for_role(role: str | None) -> str:
+    """Return the recommended default primary agent ID for a given RBAC role."""
+    if not role:
+        return "activity-doc"
+    return DEFAULT_AGENT_BY_ROLE.get(role.strip().lower(), "activity-doc")
+
+
+def build_mcp_servers(
+    *,
+    python_bin: str = "python3",
+    docx_server: str | None = None,
+    default_template: str | None = None,
+    allowed_roots: str | None = None,
+    archive_server: str | None = None,
+    catalog_db: str | None = None,
+    search_server: str | None = None,
+    search_provider: str = "duckduckgo",
+    searxng_url: str | None = None,
+) -> dict[str, Any]:
+    """Build OpenCode v2 local stdio MCP server definitions for qj-ich."""
+    mcp_servers: dict[str, Any] = {}
+    if docx_server:
+        env_map: dict[str, str] = {}
+        if default_template:
+            env_map["QJ_ICH_DEFAULT_TEMPLATE"] = default_template
+        if allowed_roots:
+            env_map["QJ_ICH_ALLOWED_ROOTS"] = allowed_roots
+        mcp_servers["qj-ich-docx"] = {
+            "type": "local",
+            "command": [python_bin, docx_server],
+            "protocol": "legacy",
+            "codemode": False,
+            **({"environment": env_map} if env_map else {}),
+        }
+    if archive_server:
+        env_map = {}
+        if catalog_db:
+            env_map["QJ_ICH_CATALOG_DB"] = catalog_db
+        mcp_servers["qj-ich-archive"] = {
+            "type": "local",
+            "command": [python_bin, archive_server],
+            "protocol": "legacy",
+            "codemode": False,
+            **({"environment": env_map} if env_map else {}),
+        }
+    if search_server:
+        env_map = {}
+        if search_provider:
+            env_map["QJ_ICH_SEARCH_PROVIDER"] = search_provider
+        if searxng_url:
+            env_map["QJ_ICH_SEARXNG_URL"] = searxng_url
+        mcp_servers["qj-ich-search"] = {
+            "type": "local",
+            "command": [python_bin, search_server],
+            "protocol": "legacy",
+            "codemode": False,
+            **({"environment": env_map} if env_map else {}),
+        }
+    return mcp_servers
+
 
 class ManifestError(ValueError):
     """Raised when a models-manifest or role policy document is invalid."""
@@ -254,6 +322,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--instruction", action="append", default=[], help="Instruction file path (repeatable)")
     parser.add_argument("--skill-dir", action="append", default=[], help="Skill directory path (repeatable)")
     parser.add_argument("--docx-server", help="Path to mcp/docx-tools/server.py")
+    parser.add_argument("--archive-server", help="Path to mcp/archive-search/server.py")
+    parser.add_argument("--catalog-db", help="Path to SQLite catalog.db passed to QJ_ICH_CATALOG_DB")
+    parser.add_argument("--search-server", help="Path to mcp/web-search/server.py")
+    parser.add_argument(
+        "--search-provider",
+        default="duckduckgo",
+        choices=("duckduckgo", "searxng", "disabled"),
+        help="Outbound search backend passed to QJ_ICH_SEARCH_PROVIDER",
+    )
+    parser.add_argument("--searxng-url", help="Optional SearXNG base URL passed to QJ_ICH_SEARXNG_URL")
     parser.add_argument("--python-bin", default="python3", help="Python interpreter for local MCP servers")
     parser.add_argument("--default-template", help="Default DOCX template path passed to QJ_ICH_DEFAULT_TEMPLATE")
     parser.add_argument("--allowed-roots", help="Optional allowed root dirs passed to QJ_ICH_ALLOWED_ROOTS")
@@ -266,20 +344,17 @@ def main(argv: list[str] | None = None) -> int:
     manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
     role_policy = json.loads(Path(args.policy).read_text(encoding="utf-8")) if args.policy else None
 
-    mcp_servers: dict[str, Any] = {}
-    if args.docx_server:
-        env_map: dict[str, str] = {}
-        if args.default_template:
-            env_map["QJ_ICH_DEFAULT_TEMPLATE"] = args.default_template
-        if args.allowed_roots:
-            env_map["QJ_ICH_ALLOWED_ROOTS"] = args.allowed_roots
-        mcp_servers["qj-ich-docx"] = {
-            "type": "local",
-            "command": [args.python_bin, args.docx_server],
-            "protocol": "legacy",
-            "codemode": False,
-            **({"environment": env_map} if env_map else {}),
-        }
+    mcp_servers = build_mcp_servers(
+        python_bin=args.python_bin,
+        docx_server=args.docx_server,
+        default_template=args.default_template,
+        allowed_roots=args.allowed_roots,
+        archive_server=args.archive_server,
+        catalog_db=args.catalog_db,
+        search_server=args.search_server,
+        search_provider=args.search_provider,
+        searxng_url=args.searxng_url,
+    )
 
     compiled = compile_opencode_config(
         manifest,

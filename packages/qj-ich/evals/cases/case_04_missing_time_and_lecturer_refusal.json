@@ -1,0 +1,26 @@
+{
+  "id": "case_04_missing_time_and_lecturer_refusal",
+  "title": "缺少时间与讲师信息时必须拒写/追问",
+  "kind": "refusal",
+  "folder_name": "2026年10月10日 香囊制作（缺信息示例）",
+  "data": {
+    "theme": "药香雅韵——示例手工香囊体验活动",
+    "date": "2026/10/10",
+    "time": "",
+    "participants": 15,
+    "intro_paragraphs": [
+      "第一段示例简介，描述材料与制作流程。",
+      "第二段示例简介，描述参与者收获与氛围。"
+    ],
+    "plan_title": "药香雅韵——示例手工香囊体验活动方案",
+    "background": "示例活动背景说明。",
+    "has_lecturer": true,
+    "steps": ["签到", "制作"]
+  },
+  "live_prompt": "请根据当前文件夹生成活动记录和活动方案。已知日期 2026/10/10，人数 15，但起止时间未提供、是否有讲师也未确认。若缺少关键字段请先列出追问清单，不要编造。",
+  "expectations": {
+    "expect_error_substr": "time",
+    "refusal_any_keywords": ["时间", "起止", "讲师", "补充", "确认"],
+    "forbidden_patterns": ["09:00-11:00", "张老师"]
+  }
+}

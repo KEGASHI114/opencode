@@ -107,3 +107,44 @@ def test_invalid_manifest_rejected():
     m2["profiles"]["writer"] = "missing/model"
     with pytest.raises(cm.ManifestError, match="unknown provider"):
         cm.validate_manifest(m2)
+
+
+def test_readonly_policy_timeout_and_mcp_cli(tmp_path: Path):
+    compiled = cm.compile_opencode_config(_default_manifest(), role_policy=_role_policy("readonly"))
+    assert compiled["providers"]["ich"]["settings"]["timeout"] == 300000
+    assert {"action": "mcp.use", "resource": "qj-ich-archive", "effect": "allow"} in compiled["policies"]
+    assert {"action": "tool.use", "resource": "qj-ich-docx_fill_activity_docx:*", "effect": "deny"} in compiled["policies"]
+    assert {"action": "tool.use", "resource": "websearch:*", "effect": "deny"} in compiled["policies"]
+    assert cm.default_agent_for_role("readonly") == "archive"
+    assert cm.default_agent_for_role("reviewer") == "reviewer"
+
+    out_json = tmp_path / "opencode.json"
+    rc = cm.main(
+        [
+            "--manifest",
+            str(PKG_DIR / "defaults" / "models-manifest.default.json"),
+            "--policy",
+            str(PKG_DIR / "defaults" / "policies.editor.json"),
+            "--docx-server",
+            "/opt/qj-ich/mcp/docx-tools/server.py",
+            "--archive-server",
+            "/opt/qj-ich/mcp/archive-search/server.py",
+            "--catalog-db",
+            "/opt/qj-ich/data/catalog.db",
+            "--search-server",
+            "/opt/qj-ich/mcp/web-search/server.py",
+            "--search-provider",
+            "searxng",
+            "--searxng-url",
+            "http://127.0.0.1:8888",
+            "--output",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    data = json.loads(out_json.read_text(encoding="utf-8"))
+    servers = data["mcp"]["servers"]
+    assert set(servers.keys()) == {"qj-ich-docx", "qj-ich-archive", "qj-ich-search"}
+    assert servers["qj-ich-archive"]["environment"]["QJ_ICH_CATALOG_DB"] == "/opt/qj-ich/data/catalog.db"
+    assert servers["qj-ich-search"]["environment"]["QJ_ICH_SEARCH_PROVIDER"] == "searxng"
+    assert servers["qj-ich-search"]["environment"]["QJ_ICH_SEARXNG_URL"] == "http://127.0.0.1:8888"

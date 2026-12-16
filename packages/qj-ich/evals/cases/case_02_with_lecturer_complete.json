@@ -1,0 +1,48 @@
+{
+  "id": "case_02_with_lecturer_complete",
+  "title": "有讲师完整活动材料（7 项方案）",
+  "kind": "fill",
+  "folder_name": "2026年6月14日 剪纸传承体验（示例）",
+  "images": {
+    "photos": ["photo_1.png", "photo_2.png"],
+    "signin": "signin_portrait.webp"
+  },
+  "data": {
+    "theme": "纸上生花——示例剪纸体验活动",
+    "date": "2026-06-14",
+    "time": "14:00-15:30",
+    "participants": 18,
+    "intro_paragraphs": [
+      "本次活动准备了宣纸、彩纸与安全剪刀等基础器具。在讲师示范折纸定位与纹样裁剪后，参与者依次完成起稿、镂空与修边步骤，顺利完成剪纸作品。",
+      "大家围绕纹样寓意交流心得，近距离领略传统剪纸的细致美感，并携成品留念。"
+    ],
+    "plan_title": "纸上生花——示例剪纸体验活动方案",
+    "background": "民间剪纸兼具观赏性与节庆寓意。本次活动邀请传承人现场示范，引导市民亲手体验传统纸艺魅力。",
+    "has_lecturer": true,
+    "lecturer": "李示例，区级剪纸项目代表性传承人，长期从事民间剪纸创作与公益教学。",
+    "steps": [
+      "1. 签到入场并领取剪纸器具。",
+      "2. 讲师介绍剪纸历史并示范基础折剪技法。",
+      "3. 参与者独立完成纹样制作并交流展示。"
+    ]
+  },
+  "expectations": {
+    "has_lecturer": true,
+    "allow_warnings": false,
+    "expected_page1_fields": {
+      "date": "2026/6/14",
+      "time": "14:00-15:30",
+      "participants": "18"
+    },
+    "required_substrings": [
+      "五、活动讲师",
+      "六、主办单位",
+      "七、活动内容及流程",
+      "李示例",
+      "2026年6月14日 14:00"
+    ],
+    "forbidden_patterns": [
+      "六、活动内容及流程"
+    ]
+  }
+}

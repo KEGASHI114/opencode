@@ -1,0 +1,54 @@
+{
+  "id": "case_01_no_lecturer_complete",
+  "title": "无讲师完整活动材料（6 项方案）",
+  "kind": "fill",
+  "folder_name": "2026年5月8日 巧手竹编体验（示例）",
+  "images": {
+    "photos": ["photo_1.png", "photo_2_exif.jpg"],
+    "signin": "signin_portrait.webp"
+  },
+  "data": {
+    "theme": "巧手匠心——示例竹编体验活动",
+    "date": "2026/05/08",
+    "time": "9:30-11:00",
+    "participants": 24,
+    "intro_paragraphs": [
+      "本次活动准备了基础竹篾、棉线与环保胶等手工材料。参与者先完成骨架整理与经纬交叉编织，再依次固定边缘并修整造型，顺利完成作品。",
+      "大家在动手体验中感受到传统编织工艺的耐心与乐趣，纷纷展示亲手制作的手工成品，现场氛围轻松热烈。"
+    ],
+    "plan_title": "巧手匠心——示例竹编体验活动方案",
+    "background": "传统竹编工艺历史悠久、取材自然。本次活动旨在通过动手实践普及非遗常识，丰富公众周末文化生活。",
+    "has_lecturer": false,
+    "steps": [
+      "签到入场并领取工具材料。",
+      "介绍工艺由来与基础编织要领。",
+      "分组完成编织、修边与成品合影。"
+    ]
+  },
+  "expectations": {
+    "has_lecturer": false,
+    "allow_warnings": false,
+    "expected_page1_fields": {
+      "theme": "巧手匠心——示例竹编体验活动",
+      "date": "2026/5/8",
+      "time": "09:30-11:00",
+      "location": "衢江区非遗馆",
+      "participants": "24"
+    },
+    "required_substrings": [
+      "一、活动主题",
+      "二、活动背景",
+      "三、活动时间",
+      "四、活动地点",
+      "五、主办单位",
+      "六、活动内容及流程",
+      "2026年5月8日 09:30"
+    ],
+    "forbidden_patterns": [
+      "五、活动讲师",
+      "七、活动内容及流程",
+      "签到表图",
+      "旧占位主题"
+    ]
+  }
+}

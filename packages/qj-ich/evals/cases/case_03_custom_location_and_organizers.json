@@ -1,0 +1,52 @@
+{
+  "id": "case_03_custom_location_and_organizers",
+  "title": "自定义地点与多家主办单位",
+  "kind": "fill",
+  "folder_name": "2026年9月19日 陶艺进校园（示例）",
+  "images": {
+    "photos": ["photo_1.png", "photo_2.png"],
+    "signin": "signin_portrait.webp"
+  },
+  "data": {
+    "theme": "泥火童趣——示例传统制陶体验活动",
+    "date": "2026年9月19日",
+    "time": "10:00-11:30",
+    "location": "衢江区示例小学美育教室",
+    "participants": "32",
+    "organizers": [
+      "主办：衢江区非物质文化遗产馆（示例）",
+      "协办：衢江区示例小学"
+    ],
+    "intro_paragraphs": [
+      "本次活动准备了软陶泥、木质修坯刀与海绵等工具。参与者通过揉泥排气、泥条盘筑与器面修光等步骤，亲手塑造出造型各异的小器皿。",
+      "同学们在实践互动中加深了对传统手工制陶流程的直观认识，活动在作品展示与合影中圆满结束。"
+    ],
+    "plan_title": "泥火童趣——示例传统制陶体验活动方案",
+    "background": "传统制陶技艺蕴含先民生活智慧。本次校园专场活动通过泥条盘筑实践，激发青少年对传统工艺的兴趣。",
+    "has_lecturer": false,
+    "steps": [
+      "签到集合并分发陶泥与工具。",
+      "讲解制陶基础常识与揉泥手法。",
+      "动手盘筑成型、修整装饰并总结合影。"
+    ]
+  },
+  "expectations": {
+    "has_lecturer": false,
+    "allow_warnings": true,
+    "expected_page1_fields": {
+      "date": "2026/9/19",
+      "time": "10:00-11:30",
+      "location": "衢江区示例小学美育教室",
+      "participants": "32"
+    },
+    "required_substrings": [
+      "衢江区示例小学美育教室",
+      "衢江区示例小学",
+      "2026年9月19日 10:00"
+    ],
+    "forbidden_patterns": [
+      "五、活动讲师",
+      "32人"
+    ]
+  }
+}
