@@ -51,11 +51,15 @@ packages/qj-ich/
 │   ├── graders/activity_docx.py      # Audit + anti-hallucination grader
 │   ├── cases/                        # 100% synthetic JSON benchmark cases
 │   └── run_eval.py                   # Offline (--mode grader) and live (--mode live) runner
+├── client/
+│   ├── audit_queue.py                # Offline SQLite WAL metadata-only audit queue & uploader (stdlib)
+│   └── hub_sync.py                   # Client CLI for Hub login, password change, ETag sync & tests (stdlib)
 └── tests/
     ├── test_docx_tools.py            # Synthetic template, EXIF, audit, and MCP stdio tests
     ├── test_manifest.py              # Manifest compilation, role policies & MCP CLI tests
     ├── test_archive_search.py        # Tokenizer, ingester PII redaction, FTS5 read-only & MCP tests
     ├── test_web_search.py            # PII guard, SSRF guard, authority ranking & MCP tests
+    ├── test_client_sync.py           # Offline audit queue & Hub sync CLI tests
     └── test_evals.py                 # Grader suite & hallucination detection tests
 ```
 

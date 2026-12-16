@@ -20,7 +20,8 @@ pub fn apply(s: &mut App) {
     let id = match &s.settings.language {
         Some(id) => id.as_str(),
         None if crate::headless() => "en",
-        None => opencode_i18n::detect(),
+        // [QJ-ICH] Allow compile-time default locale (e.g. `zh`) when the user has not chosen one.
+        None => option_env!("OPENCODE_RUNE_DEFAULT_LOCALE").filter(|v| !v.is_empty()).unwrap_or_else(opencode_i18n::detect),
     };
     opencode_i18n::set_locale(id);
     s.appearance_state.language.0 = Some(opencode_i18n::I18N.locale());
@@ -48,7 +49,8 @@ pub fn sync_setting(s: &mut App, tx: &mut Tx) {
     let id = match &s.settings.language {
         Some(id) => id.as_str(),
         None if crate::headless() => "en",
-        None => opencode_i18n::detect(),
+        // [QJ-ICH] Allow compile-time default locale (e.g. `zh`) when the user has not chosen one.
+        None => option_env!("OPENCODE_RUNE_DEFAULT_LOCALE").filter(|v| !v.is_empty()).unwrap_or_else(opencode_i18n::detect),
     };
     let changed = opencode_i18n::set_locale(id);
     sync_runtime_locale();

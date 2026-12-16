@@ -137,6 +137,7 @@ import { OptimizePlugin } from "./optimize.js"
 import { VcsGitPlugin } from "./vcs/git.js"
 import { VerbosityPlugin } from "./verbosity.js"
 import { WarmingPlugin } from "./warming.js"
+import { QjIchAuditPlugin } from "./qj-ich-audit.js" // [QJ-ICH]
 import { WellKnownPlugin } from "../wellknown/plugin.js"
 
 const nodes = [
@@ -271,6 +272,7 @@ const pre = [
   WebSearchTool.Plugin,
   WriteTool.Plugin,
   WarmingPlugin.Plugin,
+  QjIchAuditPlugin.Plugin, // [QJ-ICH]
 ] as const satisfies readonly InternalPlugin[]
 
 const post = [
@@ -300,7 +302,7 @@ const post = [
 
 // Repository config must not switch off policy enforcement or the Console connection that delivers
 // organization statements, so plugin remove operations skip these IDs.
-export const guarded: ReadonlySet<string> = new Set([OpencodePlugin.id, ConfigPolicyPlugin.Plugin.id])
+export const guarded: ReadonlySet<string> = new Set([OpencodePlugin.id, ConfigPolicyPlugin.Plugin.id, QjIchAuditPlugin.Plugin.id]) // [QJ-ICH]
 
 export const list = Effect.fn("PluginInternal.list")(function* () {
   // Capture only services; activation supplies the child Scope and batching context.

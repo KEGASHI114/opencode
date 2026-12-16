@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>衢江非遗 AI 中心控制台</title>
+<style>
+  :root {
+    --bg: #f4f6f5;
+    --card: #ffffff;
+    --ink: #1b2a26;
+    --muted: #5a6d67;
+    --line: #dce3e0;
+    --accent: #1d6f5f;
+    --accent-hover: #15584b;
+    --accent-soft: #e6f2ef;
+    --danger: #b43c32;
+    --danger-soft: #fdeceb;
+    --warn: #8a5a00;
+    --warn-soft: #fdf4e1;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  header {
+    background: var(--card);
+    border-bottom: 1px solid var(--line);
+    padding: 12px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .brand { font-weight: 700; font-size: 16px; color: var(--accent); }
+  .brand small { font-weight: 400; color: var(--muted); margin-left: 8px; font-size: 12px; }
+  main { max-width: 1180px; margin: 20px auto; padding: 0 16px 40px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 18px 20px;
+    margin-bottom: 16px;
+  }
+  .auth-box { max-width: 400px; margin: 64px auto; }
+  h2 { margin: 0 0 12px; font-size: 16px; }
+  h3 { margin: 0 0 10px; font-size: 14px; color: var(--muted); }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  input, select, textarea {
+    width: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font: inherit;
+    background: #fff;
+    color: var(--ink);
+  }
+  textarea { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+  button {
+    cursor: pointer;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 7px 14px;
+    font: inherit;
+    background: var(--accent);
+    color: #fff;
+  }
+  button:hover { background: var(--accent-hover); }
+  button.secondary { background: #fff; color: var(--ink); border-color: var(--line); }
+  button.secondary:hover { background: var(--bg); }
+  button.danger { background: var(--danger); }
+  button.sm { padding: 4px 9px; font-size: 12px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+  .field { flex: 1; min-width: 150px; margin-bottom: 10px; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 14px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+  .tab { background: transparent; color: var(--muted); border-radius: 6px; }
+  .tab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }
+  .stat .v { font-size: 24px; font-weight: 700; color: var(--accent); }
+  .stat .k { font-size: 12px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; background: #fafcfb; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+  .pill.ok { background: var(--accent-soft); color: var(--accent); }
+  .pill.off { background: var(--danger-soft); color: var(--danger); }
+  .pill.warn { background: var(--warn-soft); color: var(--warn); }
+  .banner { padding: 10px 14px; border-radius: 6px; margin-bottom: 12px; font-size: 13px; }
+  .banner.err { background: var(--danger-soft); color: var(--danger); }
+  .banner.ok { background: var(--accent-soft); color: var(--accent); }
+  .banner.warn { background: var(--warn-soft); color: var(--warn); }
+  .hidden { display: none !important; }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .table-wrap { overflow-x: auto; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">衢江非遗 AI 中心控制台<small>本地数据留存 · 仅元数据审计</small></div>
+  <div id="userBar" class="row hidden" style="align-items:center">
+    <span id="userLabel" class="muted"></span>
+    <button id="btnChangePw" class="secondary sm" type="button">修改密码</button>
+    <button id="btnLogout" class="secondary sm" type="button">退出</button>
+  </div>
+</header>
+
+<main>
+  <div id="toast" class="banner hidden"></div>
+
+  <section id="viewLogin" class="card auth-box">
+    <h2>管理员登录</h2>
+    <p class="muted">仅限馆内管理员使用。首次部署后请查看本机 <code>initial_admin.txt</code> 获取随机初始密码。</p>
+    <form id="loginForm">
+      <div class="field"><label for="lUser">用户名</label><input id="lUser" autocomplete="username" required></div>
+      <div class="field"><label for="lPass">密码</label><input id="lPass" type="password" autocomplete="current-password" required></div>
+      <button type="submit" style="width:100%">登录</button>
+    </form>
+  </section>
+
+  <section id="viewChangePw" class="card auth-box hidden">
+    <h2 id="cpTitle">修改密码</h2>
+    <p id="cpHint" class="muted"></p>
+    <form id="cpForm">
+      <div class="field"><label for="cpCur">当前密码</label><input id="cpCur" type="password" required></div>
+      <div class="field"><label for="cpNew">新密码（至少 8 位）</label><input id="cpNew" type="password" minlength="8" required></div>
+      <div class="field"><label for="cpNew2">确认新密码</label><input id="cpNew2" type="password" minlength="8" required></div>
+      <div class="row">
+        <button type="submit" style="flex:1">保存新密码</button>
+        <button id="cpCancel" class="secondary" type="button">取消</button>
+      </div>
+    </form>
+  </section>
+
+  <section id="viewApp" class="hidden">
+    <div id="secretOnce" class="banner warn hidden"></div>
+    <div id="statsGrid" class="stats"></div>
+    <div class="tabs">
+      <button class="tab active" data-tab="users" type="button">成员账号与密钥</button>
+      <button class="tab" data-tab="models" type="button">模型清单与策略</button>
+      <button class="tab" data-tab="audit" type="button">审计日志（仅元数据）</button>
+    </div>
+
+    <div id="tab-users">
+      <div class="card">
+        <h2>新建成员账号</h2>
+        <form id="createUserForm" class="row">
+          <div class="field"><label for="nuUser">用户名（英文/数字）</label><input id="nuUser" required pattern="[A-Za-z0-9._-]{2,48}"></div>
+          <div class="field"><label for="nuName">显示姓名</label><input id="nuName" required></div>
+          <div class="field"><label for="nuRole">角色</label>
+            <select id="nuRole">
+              <option value="editor">editor（编辑/撰稿）</option>
+              <option value="reviewer">reviewer（只读复核）</option>
+              <option value="readonly">readonly（名录只读）</option>
+              <option value="admin">admin（管理员）</option>
+            </select>
+          </div>
+          <div class="field"><label for="nuPass">初始密码（留空自动随机）</label><input id="nuPass" type="password" minlength="8"></div>
+          <div class="field" style="flex:0"><button type="submit">创建并分配子 Key</button></div>
+        </form>
+      </div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+          <h2 style="margin:0">成员列表</h2>
+          <button id="btnReloadUsers" class="secondary sm" type="button">刷新</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>用户名</th><th>姓名</th><th>角色</th><th>状态</th><th>绑定子 Key</th><th>最近登录</th><th>操作</th></tr></thead>
+            <tbody id="usersBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div id="tab-models" class="hidden">
+      <div class="card">
+        <h2>模型档位清单（models-manifest.json）</h2>
+        <p id="modelMeta" class="muted"></p>
+        <div class="field"><label for="manifestEditor">JSON 配置（仅管理员可增删外部模型；<code>vision</code> 默认强制 <code>privacy_tier: "private"</code>）</label>
+          <textarea id="manifestEditor" rows="18" spellcheck="false"></textarea>
+        </div>
+        <div class="row">
+          <div class="field"><label for="manifestNote">变更备注</label><input id="manifestNote" placeholder="例如：切换 writer 档位到新模型"></div>
+          <div class="field" style="flex:0;min-width:190px">
+            <label><input id="allowPubVision" type="checkbox" style="width:auto;margin-right:6px">允许 vision 指向公有模型</label>
+          </div>
+          <div class="field" style="flex:0"><button id="btnSaveManifest" type="button">校验并发布新版本</button></div>
+        </div>
+        <h3>历史版本</h3>
+        <div class="table-wrap"><table><thead><tr><th>版本</th><th>发布人</th><th>时间 (UTC)</th><th>备注</th></tr></thead><tbody id="manifestHist"></tbody></table></div>
+      </div>
+      <div class="card">
+        <h2>角色权限策略</h2>
+        <div class="row">
+          <div class="field" style="max-width:220px"><label for="polRole">选择角色</label>
+            <select id="polRole"><option value="editor">editor</option><option value="reviewer">reviewer</option><option value="readonly">readonly</option><option value="admin">admin</option></select>
+          </div>
+          <div class="field" style="flex:0"><button id="btnSavePolicy" type="button">保存策略</button></div>
+        </div>
+        <textarea id="policyEditor" rows="12" spellcheck="false"></textarea>
+      </div>
+    </div>
+
+    <div id="tab-audit" class="hidden">
+      <div class="card">
+        <h2>审计日志查询（不含任何正文与图片）</h2>
+        <form id="auditFilterForm" class="row">
+          <div class="field"><label for="afUser">用户名</label><input id="afUser"></div>
+          <div class="field"><label for="afType">事件类型</label><input id="afType" placeholder="tool.call / session.start"></div>
+          <div class="field"><label for="afTool">工具名</label><input id="afTool"></div>
+          <div class="field"><label for="afStatus">状态</label><input id="afStatus" placeholder="ok / error / denied"></div>
+          <div class="field"><label for="afSince">起始时间 (UTC ISO)</label><input id="afSince" placeholder="2026-12-01T00:00:00Z"></div>
+          <div class="field" style="flex:0">
+            <button type="submit">查询</button>
+          </div>
+          <div class="field" style="flex:0">
+            <button id="btnExportCsv" class="secondary" type="button">导出 CSV</button>
+          </div>
+        </form>
+        <p id="auditMeta" class="muted"></p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>时间 (UTC)</th><th>用户</th><th>角色</th><th>事件</th><th>智能体</th><th>工具</th><th>模型</th><th>状态</th><th>耗时 ms</th><th>Tokens (入/出)</th></tr></thead>
+            <tbody id="auditBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const BASE = window.location.pathname.replace(/\/index\.html$/, "").replace(/\/+$/, "");
+  const API = BASE + "/api/v1";
+  let token = sessionStorage.getItem("qj_hub_token") || "";
+  let refresh = sessionStorage.getItem("qj_hub_refresh") || "";
+  let currentUser = null;
+  let policiesCache = {};
+  let forcedPw = false;
+
+  const $ = (id) => document.getElementById(id);
+  function el(tag, attrs, children) {
+    const node = document.createElement(tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === "class") node.className = v;
+        else if (k === "text") node.textContent = String(v ?? "");
+        else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
+        else node.setAttribute(k, String(v));
+      }
+    }
+    if (Array.isArray(children)) children.forEach((c) => c && node.appendChild(typeof c === "string" ? document.createTextNode(c) : c));
+    return node;
+  }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+
+  let toastTimer = null;
+  function showToast(msg, kind = "ok") {
+    const t = $("toast");
+    t.textContent = msg;
+    t.className = "banner " + kind;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.add("hidden"), 4500);
+  }
+  function showSecretOnce(msg) {
+    const b = $("secretOnce");
+    b.textContent = msg;
+    b.classList.remove("hidden");
+  }
+
+  function setTokens(a, r) {
+    token = a || "";
+    refresh = r || "";
+    if (token) sessionStorage.setItem("qj_hub_token", token); else sessionStorage.removeItem("qj_hub_token");
+    if (refresh) sessionStorage.setItem("qj_hub_refresh", refresh); else sessionStorage.removeItem("qj_hub_refresh");
+  }
+
+  async function api(path, opts = {}) {
+    const headers = Object.assign({ "Accept": "application/json" }, opts.headers || {});
+    if (token) headers["Authorization"] = "Bearer " + token;
+    if (opts.json !== undefined) {
+      headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(opts.json);
+    }
+    const resp = await fetch(API + path, { method: opts.method || "GET", headers, body: opts.body });
+    if (opts.raw) {
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      return resp;
+    }
+    let data = {};
+    try { data = await resp.json(); } catch (_) {}
+    if (!resp.ok) {
+      const detail = typeof data.detail === "string" ? data.detail : (data.detail && data.detail.message) || ("HTTP " + resp.status);
+      const err = new Error(detail);
+      err.status = resp.status;
+      err.code = data.detail && data.detail.code;
+      throw err;
+    }
+    return data;
+  }
+
+  function showView(name) {
+    $("viewLogin").classList.toggle("hidden", name !== "login");
+    $("viewChangePw").classList.toggle("hidden", name !== "changepw");
+    $("viewApp").classList.toggle("hidden", name !== "app");
+    $("userBar").classList.toggle("hidden", name === "login");
+  }
+
+  function openChangePw(forced) {
+    forcedPw = forced;
+    $("cpTitle").textContent = forced ? "首次登录：请立即修改初始密码" : "修改密码";
+    $("cpHint").textContent = forced ? "修改完成后方可进入管理后台，初始密码文件将被自动清理。" : "修改后当前会话将自动刷新，其他设备需重新登录。";
+    $("cpCancel").classList.toggle("hidden", forced);
+    $("cpForm").reset();
+    showView("changepw");
+  }
+
+  async function enterApp() {
+    if (!currentUser || currentUser.role !== "admin") {
+      showToast("当前账号不是管理员，无法进入控制台。", "err");
+      setTokens("", "");
+      showView("login");
+      return;
+    }
+    $("userLabel").textContent = `${currentUser.display_name} (${currentUser.username})`;
+    if (currentUser.must_change_password) {
+      openChangePw(true);
+      return;
+    }
+    showView("app");
+    await Promise.all([loadStats(), loadUsers(), loadModels(), loadPolicies(), loadAudit()]);
+  }
+
+  async function loadStats() {
+    const s = await api("/admin/stats");
+    const grid = $("statsGrid");
+    clear(grid);
+    const items = [
+      ["成员总数 / 启用", `${s.users_total} / ${s.users_enabled}`],
+      ["模型清单版本", `v${s.manifest_version}`],
+      ["今日审计事件", `${s.audit_today}`],
+      ["累计审计事件", `${s.audit_total}`],
+      ["Basalt 密钥桥接", s.key_bridge_enabled ? "已联动" : "未配置"],
+    ];
+    for (const [k, v] of items) {
+      grid.appendChild(el("div", { class: "stat" }, [el("div", { class: "v", text: v }), el("div", { class: "k", text: k })]));
+    }
+  }
+
+  async function loadUsers() {
+    const data = await api("/admin/users");
+    const tbody = $("usersBody");
+    clear(tbody);
+    for (const u of data.users) {
+      const isSelf = currentUser && u.id === currentUser.id;
+      const roleSel = el("select", { style: "width:auto;padding:3px 6px" },
+        ["editor", "reviewer", "readonly", "admin"].map((r) => {
+          const o = el("option", { value: r, text: r });
+          if (r === u.role) o.selected = true;
+          return o;
+        })
+      );
+      if (isSelf) roleSel.disabled = true;
+      roleSel.addEventListener("change", async () => {
+        try {
+          await api(`/admin/users/${u.id}`, { method: "PATCH", json: { role: roleSel.value } });
+          showToast(`已将 ${u.username} 角色调整为 ${roleSel.value}`);
+          loadUsers();
+        } catch (e) { showToast(e.message, "err"); loadUsers(); }
+      });
+
+      const statusPill = el("span", { class: "pill " + (u.enabled ? (u.must_change_password ? "warn" : "ok") : "off"), text: u.enabled ? (u.must_change_password ? "待改密" : "启用") : "已停用" });
+      const act = el("div", { class: "actions" }, []);
+      if (!isSelf) {
+        act.appendChild(el("button", { class: "secondary sm", type: "button", text: u.enabled ? "停用" : "启用", onclick: async () => {
+          try {
+            await api(`/admin/users/${u.id}`, { method: "PATCH", json: { enabled: !u.enabled } });
+            showToast(`已${u.enabled ? "停用" : "启用"} ${u.username}（绑定子 Key 已同步）`);
+            loadStats(); loadUsers();
+          } catch (e) { showToast(e.message, "err"); }
+        }}));
+      }
+      act.appendChild(el("button", { class: "secondary sm", type: "button", text: "重置密码", onclick: async () => {
+        if (!confirm(`确定为 ${u.username} 生成新的随机临时密码吗？`)) return;
+        try {
+          const r = await api(`/admin/users/${u.id}`, { method: "PATCH", json: { generate_password: true } });
+          showSecretOnce(`已重置 ${u.username} 密码（仅显示一次，请私下告知，首次登录需改密）：${r.initial_password}`);
+          loadUsers();
+        } catch (e) { showToast(e.message, "err"); }
+      }}));
+      if (data.key_bridge_enabled) {
+        act.appendChild(el("button", { class: "secondary sm", type: "button", text: "轮换 Key", onclick: async () => {
+          if (!confirm(`确定轮换 ${u.username} 的 Basalt 子 Key 吗？旧 Key 将立即失效。`)) return;
+          try {
+            await api(`/admin/users/${u.id}/rotate-key`, { method: "POST" });
+            showToast(`已为 ${u.username} 轮换子 Key（客户端刷新即可生效）`);
+            loadUsers();
+          } catch (e) { showToast(e.message, "err"); }
+        }}));
+      }
+      if (!isSelf) {
+        act.appendChild(el("button", { class: "danger sm", type: "button", text: "删除", onclick: async () => {
+          if (!confirm(`确定永久删除账号 ${u.username} 及其绑定子 Key 吗？`)) return;
+          try {
+            await api(`/admin/users/${u.id}`, { method: "DELETE" });
+            showToast(`已删除 ${u.username}`);
+            loadStats(); loadUsers();
+          } catch (e) { showToast(e.message, "err"); }
+        }}));
+      }
+
+      tbody.appendChild(el("tr", null, [
+        el("td", { class: "mono", text: u.username + (isSelf ? " (当前)" : "") }),
+        el("td", { text: u.display_name }),
+        el("td", null, [roleSel]),
+        el("td", null, [statusPill]),
+        el("td", { class: "mono", text: u.bound_api_key_mask || "—" }),
+        el("td", { class: "mono", text: u.last_login_at || "—" }),
+        el("td", null, [act]),
+      ]));
+    }
+  }
+
+  async function loadModels() {
+    const data = await api("/admin/models");
+    $("modelMeta").textContent = `当前版本：v${data.current.version} · 更新人：${data.current.updated_by} · 时间：${data.current.created_at}`;
+    $("manifestEditor").value = JSON.stringify(data.current.manifest, null, 2);
+    $("allowPubVision").checked = !!data.current.allow_public_vision;
+    const tb = $("manifestHist");
+    clear(tb);
+    for (const h of data.history) {
+      tb.appendChild(el("tr", null, [
+        el("td", { class: "mono", text: "v" + h.version }),
+        el("td", { text: h.updated_by }),
+        el("td", { class: "mono", text: h.created_at }),
+        el("td", { text: h.note || "—" }),
+      ]));
+    }
+  }
+
+  async function loadPolicies() {
+    const data = await api("/admin/policies");
+    policiesCache = {};
+    for (const p of data.policies) policiesCache[p.role] = p;
+    renderSelectedPolicy();
+  }
+  function renderSelectedPolicy() {
+    const role = $("polRole").value;
+    const p = policiesCache[role];
+    $("policyEditor").value = p ? JSON.stringify(p.policy, null, 2) : "";
+  }
+
+  function auditQueryString() {
+    const qs = new URLSearchParams();
+    const map = { username: "afUser", event_type: "afType", tool: "afTool", status: "afStatus", since: "afSince" };
+    for (const [k, id] of Object.entries(map)) {
+      const v = $(id).value.trim();
+      if (v) qs.set(k, v);
+    }
+    return qs.toString();
+  }
+
+  async function loadAudit() {
+    const q = auditQueryString();
+    const data = await api("/admin/audit" + (q ? "?" + q : ""));
+    $("auditMeta").textContent = `共 ${data.total} 条记录（当前显示最新 ${data.items.length} 条）`;
+    const tb = $("auditBody");
+    clear(tb);
+    for (const r of data.items) {
+      tb.appendChild(el("tr", null, [
+        el("td", { class: "mono", text: r.ts }),
+        el("td", { class: "mono", text: r.username }),
+        el("td", { text: r.role }),
+        el("td", { class: "mono", text: r.event_type }),
+        el("td", { text: r.agent || "—" }),
+        el("td", { class: "mono", text: r.tool || "—" }),
+        el("td", { class: "mono", text: r.model || "—" }),
+        el("td", null, [el("span", { class: "pill " + (r.status === "ok" ? "ok" : r.status === "denied" ? "warn" : "off"), text: r.status })]),
+        el("td", { class: "mono", text: r.duration_ms ?? "—" }),
+        el("td", { class: "mono", text: (r.input_tokens != null || r.output_tokens != null) ? `${r.input_tokens ?? 0}/${r.output_tokens ?? 0}` : "—" }),
+      ]));
+    }
+  }
+
+  // Events
+  $("loginForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api("/auth/login", { method: "POST", json: { username: $("lUser").value, password: $("lPass").value } });
+      setTokens(r.access_token, r.refresh_token);
+      currentUser = r.user;
+      $("loginForm").reset();
+      await enterApp();
+    } catch (err) { showToast(err.message, "err"); }
+  });
+
+  $("cpForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if ($("cpNew").value !== $("cpNew2").value) { showToast("两次输入的新密码不一致", "err"); return; }
+    try {
+      const r = await api("/auth/change-password", { method: "POST", json: { current_password: $("cpCur").value, new_password: $("cpNew").value } });
+      setTokens(r.access_token, r.refresh_token);
+      currentUser = r.user;
+      showToast("密码修改成功");
+      await enterApp();
+    } catch (err) { showToast(err.message, "err"); }
+  });
+  $("cpCancel").addEventListener("click", () => { if (!forcedPw) showView("app"); });
+  $("btnChangePw").addEventListener("click", () => openChangePw(false));
+  $("btnLogout").addEventListener("click", async () => {
+    try { await api("/auth/logout", { method: "POST", json: { refresh_token: refresh || null } }); } catch (_) {}
+    setTokens("", ""); currentUser = null;
+    $("secretOnce").classList.add("hidden");
+    showView("login");
+  });
+
+  document.querySelectorAll(".tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const name = btn.getAttribute("data-tab");
+      ["users", "models", "audit"].forEach((t) => $("tab-" + t).classList.toggle("hidden", t !== name));
+      if (name === "audit") loadAudit();
+    });
+  });
+
+  $("createUserForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const body = {
+      username: $("nuUser").value.trim(),
+      display_name: $("nuName").value.trim(),
+      role: $("nuRole").value,
+      issue_key: true,
+    };
+    const pw = $("nuPass").value;
+    if (pw) body.password = pw;
+    try {
+      const r = await api("/admin/users", { method: "POST", json: body });
+      $("createUserForm").reset();
+      if (r.initial_password) {
+        showSecretOnce(`已创建账号 ${r.user.username}（临时密码仅显示一次，请私下告知）：${r.initial_password}`);
+      } else {
+        showToast(`已创建账号 ${r.user.username}`);
+      }
+      loadStats(); loadUsers();
+    } catch (err) { showToast(err.message, "err"); }
+  });
+  $("btnReloadUsers").addEventListener("click", () => { loadStats(); loadUsers(); });
+
+  $("btnSaveManifest").addEventListener("click", async () => {
+    let parsed;
+    try { parsed = JSON.parse($("manifestEditor").value); } catch (e) { showToast("JSON 格式错误：" + e.message, "err"); return; }
+    try {
+      const r = await api("/admin/models", { method: "POST", json: { manifest: parsed, allow_public_vision: $("allowPubVision").checked, note: $("manifestNote").value } });
+      $("manifestNote").value = "";
+      showToast(`已发布模型清单 v${r.current.version}`);
+      loadStats(); loadModels();
+    } catch (err) { showToast(err.message, "err"); }
+  });
+
+  $("polRole").addEventListener("change", renderSelectedPolicy);
+  $("btnSavePolicy").addEventListener("click", async () => {
+    const role = $("polRole").value;
+    let parsed;
+    try { parsed = JSON.parse($("policyEditor").value); } catch (e) { showToast("JSON 格式错误：" + e.message, "err"); return; }
+    try {
+      await api(`/admin/policies/${role}`, { method: "PUT", json: { policy: parsed } });
+      showToast(`已保存 ${role} 角色策略`);
+      loadPolicies();
+    } catch (err) { showToast(err.message, "err"); }
+  });
+
+  $("auditFilterForm").addEventListener("submit", (e) => { e.preventDefault(); loadAudit(); });
+  $("btnExportCsv").addEventListener("click", async () => {
+    try {
+      const q = auditQueryString();
+      const resp = await api("/admin/audit.csv" + (q ? "?" + q : ""), { raw: true });
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = el("a", { href: url, download: "qj-ich-audit.csv" });
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) { showToast("导出失败：" + err.message, "err"); }
+  });
+
+  // Boot
+  (async () => {
+    if (!token) { showView("login"); return; }
+    try {
+      const r = await api("/auth/me");
+      currentUser = r.user;
+      await enterApp();
+    } catch (_) {
+      setTokens("", "");
+      showView("login");
+    }
+  })();
+})();
+</script>
+</body>
+</html>

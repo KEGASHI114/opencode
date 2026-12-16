@@ -1,0 +1,21 @@
+{
+  "panel.title": "ICH Workbench",
+  "panel.description": "Quick task launchers, Hub account login, model profile switcher, and connectivity check.",
+  "settings.title": "ICH Hub Account",
+  "settings.description": "Sign in to the local central Hub to sync role policies, model manifests, and API sub-keys.",
+  "command.open.title": "Open ICH Workbench",
+  "command.sync.title": "Sync ICH Model Manifest",
+  "command.test.title": "Test ICH Hub Connectivity",
+  "section.tasks": "Quick Tasks",
+  "section.models": "Model Profiles",
+  "section.account": "Hub Account & Sync",
+  "status.signedOut": "Not signed in",
+  "status.mustChange": "First login: password change required",
+  "status.notInstalled": "Offline client script not found (/opt/qj-ich/client/hub_sync.py)",
+  "btn.login": "Sign In",
+  "btn.savePw": "Update Password",
+  "btn.sync": "Sync Manifest",
+  "btn.test": "Test Connection",
+  "btn.logout": "Sign Out",
+  "toast.openFolderFirst": "Open a workspace or activity folder before starting a quick task."
+}

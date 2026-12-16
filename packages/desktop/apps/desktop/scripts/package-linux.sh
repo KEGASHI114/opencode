@@ -48,6 +48,13 @@ case $OPENCODE_RUNE_BUILD_CHANNEL in
     compat_relaunch_link=
     ;;
 esac
+# [QJ-ICH] Allow an isolated package slug (e.g. `qujiang-ich-assistant`) so the fork installs side-by-side without replacing stock OpenCode.
+if [ -n "${OPENCODE_RUNE_PACKAGE_SLUG:-}" ]; then
+  slug=$OPENCODE_RUNE_PACKAGE_SLUG
+  deb_replaces=
+  compat_relaunch_dir=
+  compat_relaunch_link=
+fi
 
 machine=$(uname -m)
 case $machine in
@@ -187,10 +194,17 @@ Name=$app_name
 Exec=/usr/bin/$slug %u
 Icon=$slug
 StartupWMClass=$wm_class
-Categories=Development;
+Categories=Office;Utility;
 Terminal=false
 MimeType=x-scheme-handler/$scheme;
 EOF
+# [QJ-ICH] Optional localized desktop entry name/comment while keeping `Name=` ASCII-safe for rpmbuild/dpkg.
+if [ -n "${OPENCODE_RUNE_APP_NAME_ZH:-}" ]; then
+  printf 'Name[zh_CN]=%s\n' "$OPENCODE_RUNE_APP_NAME_ZH" >> "$root/usr/$desktop"
+fi
+if [ -n "${OPENCODE_RUNE_COMMENT_ZH:-}" ]; then
+  printf 'Comment[zh_CN]=%s\n' "$OPENCODE_RUNE_COMMENT_ZH" >> "$root/usr/$desktop"
+fi
 chmod 0644 "$root/usr/$desktop"
 # Electron's stable launcher was `opencode-desktop.desktop`: pins that name it keep working. Hidden,
 # without the scheme, and without StartupWMClass so the menu shows one OpenCode, only the visible
@@ -198,7 +212,7 @@ chmod 0644 "$root/usr/$desktop"
 compat_desktop=share/applications/opencode-desktop.desktop
 compat_rpm_install=""
 compat_rpm_files=""
-if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
+if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable && -z ${OPENCODE_RUNE_PACKAGE_SLUG:-} ]]; then
   cat > "$root/usr/$compat_desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -334,7 +348,7 @@ ln -s "usr/$desktop" "$work/AppDir/$wm_class.desktop"
     printf 'usr/share/%s/opencode-cli -32000\n' "$slug"
   fi
 } > "$work/squashfs.sort"
-if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
+if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable && -z ${OPENCODE_RUNE_PACKAGE_SLUG:-} ]]; then
   zstd_level=19
   deb_xz_flags=(-Zxz)
 else
@@ -385,10 +399,12 @@ fi
 pkg_version=${version/-/\~}
 pkg_version=${pkg_version//-/.}
 rpm_obsoletes=
-case $OPENCODE_RUNE_BUILD_CHANNEL in
-  stable) rpm_obsoletes=$'Obsoletes: opencode < '$pkg_version$'\n' ;;
-  dev) rpm_obsoletes=$'Obsoletes: opencode-dev < '$pkg_version$'\n' ;;
-esac
+if [ -z "${OPENCODE_RUNE_PACKAGE_SLUG:-}" ]; then
+  case $OPENCODE_RUNE_BUILD_CHANNEL in
+    stable) rpm_obsoletes=$'Obsoletes: opencode < '$pkg_version$'\n' ;;
+    dev) rpm_obsoletes=$'Obsoletes: opencode-dev < '$pkg_version$'\n' ;;
+  esac
+fi
 mkdir -p "$work/rpm"
 cat > "$work/app.spec" <<EOF
 %global __provides_exclude_from ^/usr/lib/$slug/.*$
@@ -479,7 +495,7 @@ rpm -qp --list "$stem.rpm" | grep -Fx "/usr/bin/$slug"
 for size in 16 22 24 32 48 64 128 256 512; do
   rpm -qp --list "$stem.rpm" | grep -Fx "/usr/$icon_dir/${size}x${size}/apps/$slug.png"
 done
-if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
+if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable && -z ${OPENCODE_RUNE_PACKAGE_SLUG:-} ]]; then
   rpm -qp --list "$stem.rpm" | grep -Fx "/usr/$compat_desktop"
 fi
 if [[ -n $compat_relaunch_link ]]; then
@@ -493,6 +509,7 @@ if [ "${OPENCODE_RUNE_ADD_CPU_DESKTOP:-0}" = "1" ]; then
 [Desktop Entry]
 Type=Application
 Name=$app_name (CPU)
+Name[zh_CN]=${OPENCODE_RUNE_APP_NAME_ZH:-$app_name}（兼容渲染模式）
 Exec=env RUNE_CPU_FIRST=only /usr/bin/$slug %u
 Icon=$slug
 StartupWMClass=$wm_class
@@ -508,7 +525,8 @@ Version: $pkg_version
 Architecture: $deb_arch
 Maintainer: Anomaly <support@opencode.ai>
 ${deb_replaces}Depends: libc6, libgcc-s1, libstdc++6, libasound2t64 | libasound2, libfontconfig1, libxkbcommon0, libwayland-client0, libx11-6, libnss3, libnspr4, libatk1.0-0t64 | libatk1.0-0, libatk-bridge2.0-0t64 | libatk-bridge2.0-0, libcups2t64 | libcups2, libdrm2, libdbus-1-3, libxcomposite1, libxdamage1, libxfixes3, libxrandr2, libgbm1, libpango-1.0-0, libcairo2
-Description: $app_name native desktop client
+${OPENCODE_RUNE_DEB_RECOMMENDS:+Recommends: ${OPENCODE_RUNE_DEB_RECOMMENDS}
+}Description: $app_name native desktop client
 EOF
 cat > "$root/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
@@ -594,7 +612,7 @@ grep -Fxq "MimeType=x-scheme-handler/$scheme;" "$work/installed/usr/$desktop"
 for size in 16 22 24 32 48 64 128 256 512; do
   [[ -f "$work/installed/usr/$icon_dir/${size}x${size}/apps/$slug.png" ]]
 done
-if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
+if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable && -z ${OPENCODE_RUNE_PACKAGE_SLUG:-} ]]; then
   grep -Fxq "NoDisplay=true" "$work/installed/usr/$compat_desktop"
   if grep -q "^MimeType=" "$work/installed/usr/$compat_desktop"; then echo "The hidden desktop file must not claim the scheme" >&2; exit 1; fi
   if grep -q "^StartupWMClass=" "$work/installed/usr/$compat_desktop"; then echo "The hidden desktop file must not claim StartupWMClass" >&2; exit 1; fi

@@ -6,10 +6,15 @@ on:
       - qj-ich/main
     paths:
       - "packages/qj-ich/**"
+      - "services/qj-ich-hub/**"
       - "packages/cli/src/server-process.ts"
       - "packages/server/src/**"
       - "packages/core/**"
+      - "packages/desktop/plugins/qj-ich/**"
       - "packages/desktop/apps/desktop/scripts/package-linux.sh"
+      - "packages/desktop/apps/desktop/build.rs"
+      - "packages/desktop/apps/desktop/src/shell/appearance/language.rs"
+      - "packages/desktop/features/updater/src/config_os.rs"
       - ".github/workflows/check-qj-ich.yml"
       - ".github/workflows/build-kylin-arm64.yml"
   pull_request:
@@ -82,11 +87,14 @@ jobs:
         shell: bash
         run: |
           python3 -m pip install --upgrade pip
-          python3 -m pip install -r packages/qj-ich/mcp/docx-tools/requirements.txt pytest
+          python3 -m pip install -r packages/qj-ich/mcp/docx-tools/requirements.txt -r services/qj-ich-hub/requirements.txt pytest httpx
 
-      - name: Run pytest
+      - name: Run pytest (packages/qj-ich and services/qj-ich-hub)
         shell: bash
-        run: python3 -m pytest packages/qj-ich/tests -v
+        run: |
+          set -euo pipefail
+          python3 -m pytest packages/qj-ich/tests -v
+          python3 -m pytest services/qj-ich-hub/tests -v
 
       - name: Validate default manifest compilation for all roles
         shell: bash
@@ -107,6 +115,24 @@ jobs:
         shell: bash
         run: python3 packages/qj-ich/evals/run_eval.py --mode grader
 
+      - name: Validate desktop plugin manifest, locales, and JS syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, tomllib
+          from pathlib import Path
+          p = Path("packages/desktop/plugins/qj-ich")
+          m = tomllib.loads((p / "plugin.toml").read_text(encoding="utf-8"))
+          assert m["id"] == "qj-ich" and m["entry"] == "init.js"
+          en = json.loads((p / "locales" / "en.json").read_text(encoding="utf-8"))
+          zh = json.loads((p / "locales" / "zh.json").read_text(encoding="utf-8"))
+          assert set(en.keys()) == set(zh.keys()), f"locale key mismatch: {set(en)^set(zh)}"
+          print(f"OK: plugin.toml & {len(zh)} locale keys")
+          PY
+          node --check packages/desktop/plugins/qj-ich/init.js
+          bash -n packages/desktop/apps/desktop/scripts/package-linux.sh
+
   typecheck-and-schema:
     name: TypeScript typecheck & OpenCode schema check
     runs-on: ubuntu-latest
@@ -123,12 +149,18 @@ jobs:
           bun-version: "1.4.4"
           cache: "true"
 
-      - name: Typecheck modified packages (server, cli)
+      - name: Typecheck modified packages (core, server, cli)
         shell: bash
         run: |
           set -euo pipefail
-          bun run --cwd packages/server typecheck
-          bun run --cwd packages/cli typecheck
+          for pkg in core server cli; do
+            echo "=== typecheck packages/$pkg ==="
+            out=$(bun run --cwd "packages/$pkg" typecheck 2>&1) || {
+              printf '%s\n' "$out"
+              echo "::error::packages/$pkg typecheck failed: $(printf '%s' "$out" | tail -n 15 | tr '\r\n' ' ')"
+              exit 1
+            }
+          done
 
       - name: Validate compiled opencode.json and agent markdown against OpenCode v2 schema
         shell: bash

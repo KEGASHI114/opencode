@@ -173,7 +173,7 @@ pub(crate) fn mac_warm_config() -> rune_update::macos::WarmConfig {
             "OpenMono-Italic.ttf".to_owned(),
         ],
         data_files: PREWARM_DATA_FILES.iter().map(|s| (*s).to_owned()).collect(),
-        disable_env_vars: vec!["OPENCODE_RUNE_IMAGE_PAGES".to_owned()],
+        disable_env_vars: vec!["OPENCODE_RUNE_IMAGE_PAGES".to_owned(), "OPENCODE_DISABLE_AUTOUPDATE".to_owned()], // [QJ-ICH]
     }
 }
 

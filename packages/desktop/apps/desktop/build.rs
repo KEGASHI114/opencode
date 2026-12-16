@@ -11,6 +11,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_VERSION");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ID");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_URL_SCHEME");
+    println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_DEFAULT_LOCALE"); // [QJ-ICH]
     println!("cargo:rerun-if-env-changed=CI");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_TRACK_GIT_HEAD");
     #[allow(clippy::disallowed_methods)]
