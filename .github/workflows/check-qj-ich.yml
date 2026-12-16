@@ -136,39 +136,68 @@ jobs:
               --skill-dir /opt/qj-ich/skills \
               --output "$RUNNER_TEMP/opencode.${role}.json"
           done
-          bun -e '
-            import fs from "node:fs";
-            import path from "node:path";
-            import { Option, Result, SchemaParser } from "effect";
-            import { Config } from "./packages/core/src/config.ts";
-            import { ConfigMarkdown } from "./packages/core/src/config/markdown.ts";
-            import { ConfigAgent } from "./packages/schema/src/config/agent.ts";
+          trap 'rm -f packages/core/.verify-schema.tmp.ts' EXIT
+          cat > packages/core/.verify-schema.tmp.ts <<'EOF'
+          import fs from "node:fs";
+          import path from "node:path";
+          import { Option, Result, Schema, SchemaIssue, SchemaParser } from "effect";
+          import { Config } from "./src/config.ts";
+          import { ConfigNormalize } from "./src/config/normalize.ts";
+          import { ConfigMarkdown } from "./src/config/markdown.ts";
+          import { ConfigAgent } from "@opencode/schema/config/agent";
+          import { Info as ConfigInfo } from "@opencode/schema/config";
 
-            const tmp = process.env.RUNNER_TEMP!;
-            for (const role of ["editor", "reviewer", "admin"]) {
-              const text = fs.readFileSync(path.join(tmp, `opencode.${role}.json`), "utf8");
-              const parsed = Config.parseInline(text);
-              if (Option.isNone(parsed)) {
-                console.error(`FAIL: opencode.${role}.json rejected by Config.parseInline`);
-                process.exit(1);
-              }
-              console.log(`OK: opencode.${role}.json parsed cleanly (providers=${Object.keys(parsed.value.info.providers ?? {}).length})`);
-            }
+          const tmp = process.env.RUNNER_TEMP!;
+          const repoRoot = path.resolve(import.meta.dir, "../..");
+          const formatIssue = SchemaIssue.makeFormatterDefault();
+          const decodeInfo = Schema.decodeUnknownResult(ConfigInfo, { errors: "all", onExcessProperty: "ignore" });
+          const fail = (msg: string) => {
+            console.log(`::error::${msg.replace(/\r?\n/g, " | ")}`);
+            process.exitCode = 1;
+          };
 
-            const decodeAgent = SchemaParser.decodeUnknownResult(ConfigAgent.Info);
-            for (const file of fs.readdirSync("packages/qj-ich/agents").filter((f) => f.endsWith(".md"))) {
-              const raw = fs.readFileSync(path.join("packages/qj-ich/agents", file), "utf8");
-              const md = ConfigMarkdown.parseOption(raw);
-              if (!md) {
-                console.error(`FAIL: ${file} failed ConfigMarkdown.parseOption`);
-                process.exit(1);
-              }
-              const { name: _name, ...rest } = md.data;
-              const decoded = decodeAgent({ ...rest, system: md.content.trim() }, { errors: "all" });
-              if (Result.isFailure(decoded)) {
-                console.error(`FAIL: ${file} failed ConfigAgent.Info schema:`, decoded.failure);
-                process.exit(1);
-              }
-              console.log(`OK: agent ${file} frontmatter valid (model=${decoded.success.model?.providerID}/${decoded.success.model?.model})`);
+          for (const role of ["editor", "reviewer", "admin"]) {
+            const text = fs.readFileSync(path.join(tmp, `opencode.${role}.json`), "utf8");
+            const norm = ConfigNormalize.normalize(JSON.parse(text));
+            const badDiags = norm.diagnostics.filter((d) => d.kind === "invalid" || d.kind === "removed" || d.kind === "conflict");
+            if (norm.type === "rejected" || badDiags.length > 0) {
+              fail(`opencode.${role}.json normalize diagnostics: ${JSON.stringify(norm.diagnostics)}`);
+              continue;
             }
-          '
+            const decoded = decodeInfo(norm.encoded);
+            if (Result.isFailure(decoded)) {
+              fail(`opencode.${role}.json schema decode failed: ${formatIssue(decoded.failure)}`);
+              continue;
+            }
+            const parsed = Config.parseInline(text);
+            if (Option.isNone(parsed)) {
+              fail(`opencode.${role}.json rejected by Config.parseInline`);
+              continue;
+            }
+            console.log(`OK: opencode.${role}.json valid (providers=${Object.keys(parsed.value.info.providers ?? {}).length})`);
+          }
+
+          const decodeAgent = SchemaParser.decodeUnknownResult(ConfigAgent.Info);
+          const agentsDir = path.join(repoRoot, "packages/qj-ich/agents");
+          for (const file of fs.readdirSync(agentsDir).filter((f) => f.endsWith(".md"))) {
+            const raw = fs.readFileSync(path.join(agentsDir, file), "utf8");
+            const md = ConfigMarkdown.parseOption(raw);
+            if (!md) {
+              fail(`agent ${file} failed ConfigMarkdown.parseOption`);
+              continue;
+            }
+            const { name: _name, ...rest } = md.data;
+            const decoded = decodeAgent({ ...rest, system: md.content.trim() }, { errors: "all" });
+            if (Result.isFailure(decoded)) {
+              fail(`agent ${file} failed ConfigAgent.Info: ${formatIssue(decoded.failure)}`);
+              continue;
+            }
+            console.log(`OK: agent ${file} valid (model=${decoded.success.model?.providerID}/${decoded.success.model?.model})`);
+          }
+          EOF
+          out_log=$(cd packages/core && bun run .verify-schema.tmp.ts 2>&1) || {
+            printf '%s\n' "$out_log"
+            echo "::error::$(printf '%s' "$out_log" | tail -n 10 | tr '\r\n' ' ')"
+            exit 1
+          }
+          printf '%s\n' "$out_log"
