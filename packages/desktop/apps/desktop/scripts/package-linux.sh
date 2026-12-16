@@ -486,6 +486,21 @@ if [[ -n $compat_relaunch_link ]]; then
   rpm -qp --list "$stem.rpm" | grep -Fx "/$compat_relaunch_link"
   rpm -qplv "$stem.rpm" | grep -Fq "/$compat_relaunch_link -> ../../usr/bin/$slug"
 fi
+# [QJ-ICH] Optional CPU-renderer fallback launcher for GPUs without working Vulkan/GLES.
+if [ "${OPENCODE_RUNE_ADD_CPU_DESKTOP:-0}" = "1" ]; then
+  cpu_desktop="share/applications/${wm_class}-cpu.desktop"
+  cat > "$root/usr/$cpu_desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$app_name (CPU)
+Exec=env RUNE_CPU_FIRST=only /usr/bin/$slug %u
+Icon=$slug
+StartupWMClass=$wm_class
+Categories=Office;Utility;
+Terminal=false
+EOF
+  chmod 0644 "$root/usr/$cpu_desktop"
+fi
 mkdir "$root/DEBIAN"
 cat > "$root/DEBIAN/control" <<EOF
 Package: $slug

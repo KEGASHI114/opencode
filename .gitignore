@@ -38,3 +38,28 @@ tsconfig.tsbuildinfo
 
 # Legal drafts pending review are kept outside the repository; never copy them in.
 legal-drafts-private/
+
+# [QJ-ICH] Local private data, credentials, models, and internal office documents (never commit)
+ich-private/
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.basalt
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.doc
+*.docx
+*.xls
+*.xlsx
+*.pptx
+api_key.txt
+.panel_token
+.deny-regex
+hub.db
+catalog.db
+

@@ -1,0 +1,336 @@
+name: Build Kylin ARM64
+
+# Builds a clean, generic Linux ARM64 (glibc <= 2.31) desktop .deb and .AppImage on
+# GitHub-hosted ubuntu-24.04-arm. Zero internal configuration or private assets are
+# bundled here; those are installed offline alongside the resulting package.
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Cargo profile (release-quick for smoke tests, release-thin for releases)"
+        type: choice
+        default: release-quick
+        options:
+          - release-quick
+          - release-thin
+      channel:
+        description: "Build channel (dev for smoke/testing, stable for releases)"
+        type: choice
+        default: dev
+        options:
+          - dev
+          - stable
+      version:
+        description: "Optional version override (e.g. 2.5.1-qj.0); leave blank for auto version"
+        type: string
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-kylin-arm64-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  privacy-guard:
+    name: Privacy & secret guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Scan tracked files for private assets and secrets
+        shell: bash
+        env:
+          INTERNAL_DENY_REGEX: ${{ secrets.INTERNAL_DENY_REGEX }}
+        run: |
+          set -euo pipefail
+          failed=0
+
+          bad_files=$(git ls-files | grep -E '\.(pem|key|p12|pfx|jks|docx|doc|xlsx|xls|pptx|sqlite|sqlite3|db|basalt)$|(^|/)(ich-private/|api_key\.txt$|\.panel_token$|\.deny-regex$|hub\.db$|catalog\.db$)|(^|/)(panel|services/qj-ich-hub)/(keys|usage)\.json$' || true)
+          if [ -n "$bad_files" ]; then
+            echo "::error::Forbidden private/document/key files are tracked in git:"
+            printf '%s\n' "$bad_files"
+            failed=1
+          fi
+
+          secret_hits=$(git grep -n -I -E 'sk-basalt-[A-Za-z0-9_-]{8,}|sk-llm-[A-Za-z0-9_-]{8,}|-----BEGIN (RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----' | cut -d: -f1,2 || true)
+          if [ -n "$secret_hits" ]; then
+            echo "::error::Potential secret or private key material found at:"
+            printf '%s\n' "$secret_hits"
+            failed=1
+          fi
+
+          if [ -n "${INTERNAL_DENY_REGEX:-}" ]; then
+            deny_hits=$(git grep -n -I -i -E -- "$INTERNAL_DENY_REGEX" | cut -d: -f1,2 || true)
+            if [ -n "$deny_hits" ]; then
+              echo "::error::Internal deny-pattern matched at (content redacted):"
+              printf '%s\n' "$deny_hits"
+              failed=1
+            fi
+            echo "Internal deny-regex check passed."
+          else
+            echo "::notice::secrets.INTERNAL_DENY_REGEX is not set; only generic privacy/secret checks ran."
+          fi
+
+          exit "$failed"
+
+  plan:
+    name: Resolve build parameters
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      channel: ${{ steps.resolve.outputs.channel }}
+      cli_channel: ${{ steps.resolve.outputs.cli_channel }}
+      profile: ${{ steps.resolve.outputs.profile }}
+    steps:
+      - id: resolve
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          INPUT_PROFILE: ${{ inputs.profile }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            version="${REF_NAME#v}"
+            if [[ "$version" == *-smoke* || "$version" == *-p0* ]]; then
+              profile="release-quick"
+              channel="dev"
+            elif [[ "$version" == *-* ]]; then
+              profile="release-thin"
+              channel="dev"
+            else
+              profile="release-thin"
+              channel="stable"
+            fi
+          else
+            profile="${INPUT_PROFILE:-release-quick}"
+            channel="${INPUT_CHANNEL:-dev}"
+            version="${INPUT_VERSION:-}"
+            if [ -z "$version" ]; then
+              if [ "$channel" = "stable" ]; then
+                version="2.5.1-qj.${RUN_NUMBER}"
+              else
+                version="0.0.0-dev-${RUN_NUMBER}"
+              fi
+            fi
+          fi
+
+          if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid version format: $version"
+            exit 1
+          fi
+          cli_channel=$([ "$channel" = "stable" ] && echo "latest" || echo "dev")
+
+          {
+            echo "version=$version"
+            echo "channel=$channel"
+            echo "cli_channel=$cli_channel"
+            echo "profile=$profile"
+          } >> "$GITHUB_OUTPUT"
+          echo "Planned build: version=$version channel=$channel cli_channel=$cli_channel profile=$profile"
+
+  build-cli:
+    name: Build CLI (linux-arm64)
+    needs: [privacy-guard, plan]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Ensure unzip and binutils are installed
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null 2>&1 || ! command -v readelf >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends unzip binutils
+          fi
+
+      - name: Set up Bun and workspace dependencies
+        uses: ./.github/actions/setup-bun
+        with:
+          bun-version: "1.4.4"
+          cache: "true"
+
+      - name: Build single-file CLI (linux-arm64, no embedded web UI)
+        working-directory: packages/cli
+        shell: bash
+        env:
+          OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+          OPENCODE_CHANNEL: ${{ needs.plan.outputs.cli_channel }}
+          OPENCODE_TARGET: linux-arm64
+          BUN_COMPILE_RELEASE: bun-v1.4.4
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bun run script/build.ts --single --skip-install --skip-web-ui
+          rm -rf dist/.bun
+
+      - name: Inspect and stage CLI binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cli_bin="packages/cli/dist/cli-linux-arm64/bin/opencode"
+          ls -lh "$cli_bin"
+          file "$cli_bin"
+          "$cli_bin" --version
+          max_glibc=$(readelf -V "$cli_bin" | grep -Eo 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -uV | tail -n1 || true)
+          echo "CLI max GLIBC: ${max_glibc:-none}"
+          readelf -d "$cli_bin" | grep NEEDED || true
+          mkdir -p "$RUNNER_TEMP/cli-desktop/linux-arm64"
+          cp -al "$cli_bin" "$RUNNER_TEMP/cli-desktop/linux-arm64/opencode"
+
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: build-cli-linux-arm64
+          path: ${{ runner.temp }}/cli-desktop/linux-arm64
+          retention-days: "1"
+          compression-level: "0"
+
+  build-desktop:
+    name: Build Desktop .deb & .AppImage (linux-arm64)
+    needs: [privacy-guard, plan, build-cli]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    env:
+      CARGO_INCREMENTAL: "0"
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.cli_channel }}
+      OPENCODE_RUNE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_RUNE_BUILD_CHANNEL: ${{ needs.plan.outputs.channel }}
+      PROFILE: ${{ needs.plan.outputs.profile }}
+    steps:
+      - name: Check runner resources
+        shell: bash
+        run: |
+          uname -a
+          nproc
+          free -h
+          df -h
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node for packaging helper
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Download verified linux-arm64 CLI
+        uses: ./.github/release/download
+        with:
+          pattern: build-cli-linux-arm64
+          digests: build-cli-linux-arm64=${{ needs.build-cli.outputs.digest }}
+          require-digests: "true"
+
+      - name: Install Rust toolchain
+        working-directory: packages/desktop
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Cache Zig / ghostty-vt archive
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/seer/ghostty-vt
+          key: kylin-arm64-ghostty-vt-${{ hashFiles('packages/desktop/scripts/setup-linux-zig-cc.sh', 'packages/desktop/crates/terminal/build.rs', 'packages/desktop/crates/terminal/build_support.rs') }}
+
+      - name: Install Linux desktop build dependencies and Zig glibc 2.31 toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang cmake pkg-config nasm binutils zstd jq \
+            libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libdbus-1-dev libudev-dev libssl-dev rpm squashfs-tools
+          bash packages/desktop/scripts/setup-linux-zig-cc.sh --glibc 2.31 --mode desktop
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: packages/desktop -> target
+          key: kylin-arm64-${{ needs.plan.outputs.profile }}-${{ hashFiles('packages/desktop/scripts/setup-linux-zig-cc.sh') }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/qj-ich/main' || startsWith(github.ref, 'refs/tags/v') }}
+
+      - name: Build and package Linux ARM64 desktop
+        working-directory: packages/desktop
+        shell: bash
+        env:
+          CARGO_BUILD_JOBS: ${{ needs.plan.outputs.profile == 'release-thin' && '3' || '4' }}
+          GH_TOKEN: ${{ github.token }}
+          # Disable lazy sidecar engine downloads from upstream opencode.ai in this build.
+          OPENCODE_BROWSER_ENGINE_SOURCE: ""
+          OPENCODE_BROWSER_ENGINE_TRUST: ""
+          OPENCODE_BROWSER_CEF_TRUST: ""
+          OPENCODE_OFFICE_ENGINE_SOURCE: ""
+          OPENCODE_OFFICE_ENGINE_TRUST: ""
+          OPENCODE_RUNE_CLI_BIN: ${{ runner.temp }}/in/build-cli-linux-arm64/opencode
+          OPENCODE_RUNE_MAX_GLIBC: "2.31"
+          OPENCODE_RUNE_ADD_CPU_DESKTOP: "1"
+        run: |
+          set -euo pipefail
+          apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
+          cargo build --locked -p opencode-desktop --profile "$PROFILE"
+          mkdir -p "$RUNNER_TEMP/raw" "$RUNNER_TEMP/out"
+          bash apps/desktop/scripts/package-linux.sh "target/$PROFILE/opencode-desktop" "$RUNNER_TEMP/raw"
+
+          stem="$RUNNER_TEMP/raw/OpenCode-Rune-$OPENCODE_RUNE_VERSION-linux-arm64"
+          deb_out="$RUNNER_TEMP/out/qj-ich-opencode-$OPENCODE_RUNE_VERSION-linux-arm64.deb"
+          appimage_out="$RUNNER_TEMP/out/qj-ich-opencode-$OPENCODE_RUNE_VERSION-linux-arm64.AppImage"
+          mv "$stem.deb" "$deb_out"
+          mv "$stem.AppImage" "$appimage_out"
+          rm -rf "$RUNNER_TEMP/raw"
+
+          echo "=== .deb metadata ==="
+          dpkg-deb --info "$deb_out"
+          echo "=== .deb contents ==="
+          dpkg-deb --contents "$deb_out"
+          dpkg-deb --contents "$deb_out" | grep -E 'share/applications/.*-cpu\.desktop$'
+
+          verify_dir=$(mktemp -d "$RUNNER_TEMP/deb-verify.XXXXXXXX")
+          dpkg-deb --extract "$deb_out" "$verify_dir"
+          echo "=== Desktop binary dynamic check ==="
+          desktop_bin=$(find "$verify_dir/usr/bin" -maxdepth 1 -type f | head -n1)
+          readelf -d "$desktop_bin" | grep NEEDED || true
+          echo "Desktop max GLIBC: $(readelf -V "$desktop_bin" | grep -Eo 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -uV | tail -n1 || echo none)"
+          echo "=== Bundled CLI binary dynamic check ==="
+          cli_bin=$(find "$verify_dir/usr/share" -name opencode-cli -type f | head -n1)
+          readelf -d "$cli_bin" | grep NEEDED || true
+          echo "CLI max GLIBC: $(readelf -V "$cli_bin" | grep -Eo 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -uV | tail -n1 || echo none)"
+          rm -rf "$verify_dir"
+
+          ls -lh "$RUNNER_TEMP/out"
+          df -h
+
+      - name: Restore version-stamped manifests before cache save
+        if: always()
+        working-directory: packages/desktop
+        shell: bash
+        run: git checkout -- apps/desktop/Cargo.toml Cargo.lock || true
+
+      - name: Upload Kylin ARM64 artifacts
+        uses: ./.github/release/upload
+        with:
+          name: kylin-arm64-${{ needs.plan.outputs.version }}-${{ needs.plan.outputs.profile }}
+          path: ${{ runner.temp }}/out
+          retention-days: "30"
+          compression-level: "0"
