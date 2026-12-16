@@ -1,0 +1,174 @@
+name: Check QJ-ICH
+
+on:
+  push:
+    branches:
+      - qj-ich/main
+    paths:
+      - "packages/qj-ich/**"
+      - "packages/cli/src/server-process.ts"
+      - "packages/server/src/**"
+      - "packages/core/**"
+      - "packages/desktop/apps/desktop/scripts/package-linux.sh"
+      - ".github/workflows/check-qj-ich.yml"
+      - ".github/workflows/build-kylin-arm64.yml"
+  pull_request:
+    branches:
+      - qj-ich/main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-qj-ich-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  privacy-guard:
+    name: Privacy & secret guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Scan tracked files for private assets and secrets
+        shell: bash
+        env:
+          INTERNAL_DENY_REGEX: ${{ secrets.INTERNAL_DENY_REGEX }}
+        run: |
+          set -euo pipefail
+          failed=0
+
+          bad_files=$(git ls-files | grep -E '\.(pem|key|p12|pfx|jks|docx|doc|xlsx|xls|pptx|sqlite|sqlite3|db|db-wal|db-shm|basalt)$|(^|/)(ich-private/|api_key\.txt$|\.panel_token$|\.deny-regex$|hub\.db$|catalog\.db$)|(^|/)(panel|services/qj-ich-hub)/(keys|usage)\.json$' || true)
+          if [ -n "$bad_files" ]; then
+            echo "::error::Forbidden private/document/key files are tracked in git:"
+            printf '%s\n' "$bad_files"
+            failed=1
+          fi
+
+          secret_hits=$(git grep -n -I -E 'sk-basalt-[A-Za-z0-9_-]{8,}|sk-llm-[A-Za-z0-9_-]{8,}|-----BEGIN (RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----' | cut -d: -f1,2 || true)
+          if [ -n "$secret_hits" ]; then
+            echo "::error::Potential secret or private key material found at:"
+            printf '%s\n' "$secret_hits"
+            failed=1
+          fi
+
+          if [ -n "${INTERNAL_DENY_REGEX:-}" ]; then
+            deny_hits=$(git grep -n -I -i -E -- "$INTERNAL_DENY_REGEX" | cut -d: -f1,2 || true)
+            if [ -n "$deny_hits" ]; then
+              echo "::error::Internal deny-pattern matched at (content redacted):"
+              printf '%s\n' "$deny_hits"
+              failed=1
+            fi
+          fi
+
+          exit "$failed"
+
+  python-tests:
+    name: Python tests (packages/qj-ich)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install Python test dependencies
+        shell: bash
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r packages/qj-ich/mcp/docx-tools/requirements.txt pytest
+
+      - name: Run pytest
+        shell: bash
+        run: python3 -m pytest packages/qj-ich/tests -v
+
+      - name: Validate default manifest compilation for all roles
+        shell: bash
+        run: |
+          set -euo pipefail
+          for role in editor reviewer admin; do
+            python3 packages/qj-ich/config/compile_manifest.py \
+              --manifest packages/qj-ich/defaults/models-manifest.default.json \
+              --policy "packages/qj-ich/defaults/policies.${role}.json" \
+              --docx-server /opt/qj-ich/mcp/docx-tools/server.py \
+              --check
+          done
+
+  typecheck-and-schema:
+    name: TypeScript typecheck & OpenCode schema check
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          bun-version: "1.4.4"
+          cache: "true"
+
+      - name: Typecheck modified packages (server, cli)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun run --cwd packages/server typecheck
+          bun run --cwd packages/cli typecheck
+
+      - name: Validate compiled opencode.json and agent markdown against OpenCode v2 schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          for role in editor reviewer admin; do
+            python3 packages/qj-ich/config/compile_manifest.py \
+              --manifest packages/qj-ich/defaults/models-manifest.default.json \
+              --policy "packages/qj-ich/defaults/policies.${role}.json" \
+              --docx-server /opt/qj-ich/mcp/docx-tools/server.py \
+              --instruction /opt/qj-ich/AGENTS.md \
+              --skill-dir /opt/qj-ich/skills \
+              --output "$RUNNER_TEMP/opencode.${role}.json"
+          done
+          bun -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            import { Option, Result, SchemaParser } from "effect";
+            import { Config } from "./packages/core/src/config.ts";
+            import { ConfigMarkdown } from "./packages/core/src/config/markdown.ts";
+            import { ConfigAgent } from "./packages/schema/src/config/agent.ts";
+
+            const tmp = process.env.RUNNER_TEMP!;
+            for (const role of ["editor", "reviewer", "admin"]) {
+              const text = fs.readFileSync(path.join(tmp, `opencode.${role}.json`), "utf8");
+              const parsed = Config.parseInline(text);
+              if (Option.isNone(parsed)) {
+                console.error(`FAIL: opencode.${role}.json rejected by Config.parseInline`);
+                process.exit(1);
+              }
+              console.log(`OK: opencode.${role}.json parsed cleanly (providers=${Object.keys(parsed.value.info.providers ?? {}).length})`);
+            }
+
+            const decodeAgent = SchemaParser.decodeUnknownResult(ConfigAgent.Info);
+            for (const file of fs.readdirSync("packages/qj-ich/agents").filter((f) => f.endsWith(".md"))) {
+              const raw = fs.readFileSync(path.join("packages/qj-ich/agents", file), "utf8");
+              const md = ConfigMarkdown.parseOption(raw);
+              if (!md) {
+                console.error(`FAIL: ${file} failed ConfigMarkdown.parseOption`);
+                process.exit(1);
+              }
+              const { name: _name, ...rest } = md.data;
+              const decoded = decodeAgent({ ...rest, system: md.content.trim() }, { errors: "all" });
+              if (Result.isFailure(decoded)) {
+                console.error(`FAIL: ${file} failed ConfigAgent.Info schema:`, decoded.failure);
+                process.exit(1);
+              }
+              console.log(`OK: agent ${file} frontmatter valid (model=${decoded.success.model?.providerID}/${decoded.success.model?.model})`);
+            }
+          '

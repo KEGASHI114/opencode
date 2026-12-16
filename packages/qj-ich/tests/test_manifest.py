@@ -1,0 +1,109 @@
+"""Unit tests for packages/qj-ich/config/compile_manifest.py."""
+
+from __future__ import annotations
+
+import copy
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+PKG_DIR = Path(__file__).resolve().parent.parent
+CFG_DIR = PKG_DIR / "config"
+if str(CFG_DIR) not in sys.path:
+    sys.path.insert(0, str(CFG_DIR))
+
+import compile_manifest as cm  # noqa: E402
+
+
+def _default_manifest() -> dict:
+    return json.loads((PKG_DIR / "defaults" / "models-manifest.default.json").read_text(encoding="utf-8"))
+
+
+def _role_policy(role: str) -> dict:
+    return json.loads((PKG_DIR / "defaults" / f"policies.{role}.json").read_text(encoding="utf-8"))
+
+
+def test_compile_default_manifest_editor():
+    compiled = cm.compile_opencode_config(
+        _default_manifest(),
+        role_policy=_role_policy("editor"),
+        base_url_overrides={"basalt": "https://example.invalid/llm/v1"},
+        api_key_overrides={"basalt": "{file:~/.config/qj-ich/api_key.txt}"},
+        instructions=["/opt/qj-ich/AGENTS.md"],
+        skills=["/opt/qj-ich/skills"],
+    )
+    assert compiled["update"] == "disable"
+    assert compiled["share"] == "disabled"
+    assert compiled["model"] == "ich/default"
+    assert compiled["default_agent"] == "activity-doc"
+
+    # Custom metadata key stripped
+    assert "privacy_tier" not in compiled["providers"]["basalt"]
+    assert compiled["providers"]["basalt"]["settings"]["baseURL"] == "https://example.invalid/llm/v1"
+    assert compiled["providers"]["basalt"]["settings"]["apiKey"] == "{file:~/.config/qj-ich/api_key.txt}"
+
+    # Virtual alias provider maps all 4 profiles cleanly
+    ich_models = compiled["providers"]["ich"]["models"]
+    assert set(ich_models.keys()) == {"default", "vision", "writer", "fast"}
+    for alias in ich_models.values():
+        assert alias["modelID"] == "qwen4-35b-a3b"
+        assert alias["package"] == "@opencode/ai/providers/openai-compatible"
+        assert alias["settings"]["baseURL"] == "https://example.invalid/llm/v1"
+
+    # Editor policy denies all providers first, then allows approved ones after
+    prov_rules = [p for p in compiled["policies"] if p["action"] == "provider.use"]
+    assert prov_rules[0] == {"action": "provider.use", "resource": "*", "effect": "deny"}
+    assert {"action": "provider.use", "resource": "basalt", "effect": "allow"} in prov_rules[1:]
+    assert {"action": "provider.use", "resource": "ich", "effect": "allow"} in prov_rules[1:]
+    assert compiled["agents"] == {"build": {"hidden": True}}
+
+
+def test_compile_cross_provider_profiles_and_vision_guard():
+    m = _default_manifest()
+    m["providers"]["cloud"] = {
+        "name": "External Cloud",
+        "package": "@opencode/ai/providers/openai-compatible",
+        "privacy_tier": "public",
+        "settings": {"baseURL": "https://cloud.example.invalid/v1", "apiKey": "{env:CLOUD_KEY}"},
+        "models": {"big-writer": {"name": "Big Writer", "limit": {"context": 65536, "output": 8192}}},
+    }
+    m["profiles"]["writer"] = "cloud/big-writer"
+    compiled = cm.compile_opencode_config(m, role_policy=_role_policy("editor"))
+    assert compiled["providers"]["ich"]["models"]["writer"]["modelID"] == "big-writer"
+    assert compiled["providers"]["ich"]["models"]["writer"]["settings"]["baseURL"] == "https://cloud.example.invalid/v1"
+    assert compiled["providers"]["ich"]["models"]["vision"]["modelID"] == "qwen4-35b-a3b"
+
+    # Routing vision to public provider is blocked by default
+    bad = copy.deepcopy(m)
+    bad["profiles"]["vision"] = "cloud/big-writer"
+    with pytest.raises(cm.ManifestError, match="privacy_tier"):
+        cm.compile_opencode_config(bad)
+
+    # Explicit override allowed
+    ok = cm.compile_opencode_config(bad, allow_public_vision=True)
+    assert ok["providers"]["ich"]["models"]["vision"]["modelID"] == "big-writer"
+
+
+def test_admin_policy_keeps_dev_agents_and_allows_custom():
+    compiled = cm.compile_opencode_config(_default_manifest(), role_policy=_role_policy("admin"))
+    assert "agents" not in compiled
+    assert not any(p["action"] == "provider.use" for p in compiled["policies"])
+
+
+def test_reviewer_policy_blocks_fill_tool():
+    compiled = cm.compile_opencode_config(_default_manifest(), role_policy=_role_policy("reviewer"))
+    assert {"action": "tool.use", "resource": "qj-ich-docx_fill_activity_docx:*", "effect": "deny"} in compiled["policies"]
+
+
+def test_invalid_manifest_rejected():
+    m = _default_manifest()
+    del m["profiles"]["fast"]
+    with pytest.raises(cm.ManifestError, match="fast"):
+        cm.validate_manifest(m)
+
+    m2 = _default_manifest()
+    m2["profiles"]["writer"] = "missing/model"
+    with pytest.raises(cm.ManifestError, match="unknown provider"):
+        cm.validate_manifest(m2)

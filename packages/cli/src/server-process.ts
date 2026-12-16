@@ -118,10 +118,19 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           models: {
             url: process.env.OPENCODE_MODELS_URL,
             file: process.env.OPENCODE_MODELS_PATH,
-            fetch: !truthy(process.env.OPENCODE_DISABLE_MODELS_FETCH),
+            // [QJ-ICH] Disable online models.dev fetch by default (intranet-safe); opt in via OPENCODE_ENABLE_MODELS_FETCH=1
+            // or explicit OPENCODE_DISABLE_MODELS_FETCH=0.
+            fetch:
+              process.env.OPENCODE_DISABLE_MODELS_FETCH !== undefined
+                ? !truthy(process.env.OPENCODE_DISABLE_MODELS_FETCH)
+                : truthy(process.env.OPENCODE_ENABLE_MODELS_FETCH),
+            // [QJ-ICH] Allow skipping the bundled 100-provider snapshot when managed manifests define all providers.
+            snapshot: !truthy(process.env.OPENCODE_DISABLE_MODELS_SNAPSHOT),
           },
           config: {
             directory: process.env.OPENCODE_CONFIG_DIR,
+            // [QJ-ICH] Allow pointing managed system config at /etc/qj-ich without overwriting /etc/opencode.
+            system: process.env.OPENCODE_SYSTEM_CONFIG_DIR,
             project: !truthy(
               process.env.OPENCODE_CONFIG_PROJECT_DISABLE ?? process.env.OPENCODE_DISABLE_PROJECT_CONFIG,
             ),

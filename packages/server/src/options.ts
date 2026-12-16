@@ -30,6 +30,8 @@ export const AppOptions = Schema.Struct({
   config: Schema.optional(
     Schema.Struct({
       directory: Schema.optional(Schema.String),
+      // [QJ-ICH] Allow selecting an isolated managed system config directory (e.g. /etc/qj-ich).
+      system: Schema.optional(Schema.String),
       project: Schema.optional(Schema.Boolean),
       claude: Schema.optional(Schema.Boolean),
       file: Schema.optional(Schema.String),

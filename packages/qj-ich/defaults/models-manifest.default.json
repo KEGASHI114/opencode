@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "updated_at": "2026-12-16",
+  "profiles": {
+    "default": "basalt/qwen4-35b-a3b",
+    "vision": "basalt/qwen4-35b-a3b",
+    "writer": "basalt/qwen4-35b-a3b",
+    "fast": "basalt/qwen4-35b-a3b"
+  },
+  "providers": {
+    "basalt": {
+      "name": "Local Basalt (Private)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "privacy_tier": "private",
+      "settings": {
+        "baseURL": "https://your-gateway.example.com/llm/v1",
+        "apiKey": "{env:USER_BASALT_KEY}",
+        "timeout": 300000
+      },
+      "models": {
+        "qwen4-35b-a3b": {
+          "name": "Qwen4 35B-A3B (Default)",
+          "capabilities": {
+            "tools": true,
+            "temperature": true,
+            "input": ["text", "image"],
+            "output": ["text"],
+            "reasoning": {
+              "supported": true,
+              "toggle": true,
+              "effort": ["none", "low", "high", "max"]
+            }
+          },
+          "compatibility": {
+            "reasoningField": "reasoning_content",
+            "streamUsage": true
+          },
+          "limit": {
+            "context": 131072,
+            "output": 32768
+          }
+        }
+      }
+    }
+  }
+}

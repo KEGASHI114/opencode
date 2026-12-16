@@ -62,4 +62,7 @@ api_key.txt
 .deny-regex
 hub.db
 catalog.db
+__pycache__/
+*.py[cod]
+.pytest_cache/
 

@@ -208,6 +208,8 @@ function makeRoutes(
     Global.node.replace(Global.layerWith(options.config?.directory ? { config: options.config.directory } : {})),
     Config.node.replace(
       Config.configured({
+        // [QJ-ICH] Forward optional managed system config directory override.
+        system: options.config?.system,
         project: options.config?.project,
         claude: options.config?.claude,
         file: options.config?.file,
