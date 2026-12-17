@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.21)
+# OpenCode plugin API reference (contract 1.22)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.21`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.22`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -528,6 +528,10 @@ The active session's or draft's composer. Halves: window.
 | `.UpdateAttachment` | `(id: string, patch: ComposerAttachmentPatch) => boolean` | Updates an existing composer attachment's comment or preview by id. Since 1.15. |
 | `.DetachAttachment` | `(id: string) => boolean` | Removes a composer attachment by id. Since 1.15. |
 | `.SendAttachment` | `(id: string) => boolean` | Sends a single composer attachment immediately using the active delivery mode without clearing the draft. Since 1.15. |
+| `.SetAgent` | `(agentId: string) => boolean` | Selects a visible agent in the active composer, returning false when unavailable. Since 1.22. |
+| `.IsAgent` | `(agentId: string) => boolean` | Returns whether the active composer has the specified agent selected. Since 1.22. |
+| `.TrySetModel` | `(providerId: string, modelId: string) => boolean` | Selects a listed model in the active composer, returning false when unavailable. Since 1.22. |
+| `.RefreshCatalogs` | `() => boolean` | Requests fresh agent and model catalogs for the current local server. Since 1.22. |
 
 ### Office
 

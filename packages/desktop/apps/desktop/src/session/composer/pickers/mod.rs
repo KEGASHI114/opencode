@@ -86,6 +86,10 @@ impl PickerHost for App {
             crate::attachments::stage_incompatible_audio(self);
         }
     }
+    // [QJ-ICH] The cached directory fallback is usable for display only.
+    fn picker_agents_ready(&self) -> bool {
+        self.has_composer() && self.subagent_page().is_none() && self.picker_list_ready(crate::connect::PickerList::Agents)
+    }
     fn picker_agent_enabled(&self) -> bool {
         if self.settings.show_agent {
             return true;
@@ -177,6 +181,9 @@ impl PickerHost for App {
     }
     fn picker_agent_opening(&mut self, tx: &mut Tx) {
         crate::connect::picker_reads::ensure_active_agents(self, true, tx);
+        crate::connect::picker_reads::refresh_if_stale(
+            self, &[crate::connect::PickerList::Agents], PICKER_MISSING_RETRY_COOLDOWN,
+        );
     }
     /// `+` connects an integration (`select-dialog.tsx:1010-1034`), then the sliders.
     fn model_budget(&self, key: &str) -> Option<(String, bool)> {
@@ -289,6 +296,13 @@ impl SentPicks {
 }
 
 impl App {
+    pub(crate) fn picker_list_ready(&self, list: crate::connect::PickerList) -> bool {
+        use crate::connect::ConnectHost;
+        if !self.live() { return true; }
+        let dir = self.agent_directory_ref();
+        self.picker_reads().projected(list, dir.as_deref().unwrap_or_default())
+    }
+
     /// Device-level eligibility for the Rune Web touch composer (wasm32 + touch pointer + no
     /// story stage, without subscribing to `s.route`; route/view/dock mount checks stay in
     /// `composer::touch::mounted`).
@@ -378,11 +392,15 @@ impl App {
         if event.kind == SelectedKind::Model && event.has_durable {
             self.composer_ext.pickers.clear_switched(sid);
         }
-        let is_subagent = !self.settings.show_agent && self.session(sid).is_some_and(|s| s.parent.is_some());
+        let is_subagent = self.session(sid).is_some_and(|s| s.parent.is_some());
         let agent_enabled = self.agent_enabled_for(is_subagent, Some(event.durable.agent.as_str()));
         let visible = matches!(&*self.route, Route::Session { id, .. } if id == sid)
             || self.subagent_page().is_some_and(|i| i.id == sid);
-        let durable_agent = self.composer_ext.pickers.effective_agent(&event.durable.agent, agent_enabled).to_owned();
+        let durable_agent = if visible && !is_subagent && self.picker_agents_ready() {
+            self.composer_ext.pickers.effective_agent(&event.durable.agent, agent_enabled).to_owned()
+        } else {
+            event.durable.agent.clone()
+        };
         if self.composer_ext.pickers.reconcile_selection(sid, event, &durable_agent, visible) {
             saved::save(self, sid);
         }
@@ -443,10 +461,9 @@ impl App {
             && matches!(*self.route, Route::Session { .. })
         {
             let resolved = self.composer_ext.pickers.resolve_selection((**held).clone());
-            let agent_enabled = self.picker_agent_enabled() || self.subagent_page().is_some();
             let agent = match prompt.agent.as_deref().filter(|a| !a.is_empty()) {
                 Some(a) => a.to_owned(),
-                None => self.composer_ext.pickers.effective_agent(&resolved.agent, agent_enabled).to_owned(),
+                None => self.picker_agent(&resolved.agent).to_owned(),
             };
             let mut model = prompt.model.clone().filter(|m| !m.id.is_empty()).unwrap_or(resolved.model);
             model.variant = normalized_variant(&model.variant).to_owned();

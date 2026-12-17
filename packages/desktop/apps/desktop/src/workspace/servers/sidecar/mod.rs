@@ -242,6 +242,8 @@ pub(crate) fn bundled_probe_version() -> Option<String> {
 
 /// Rejects `head_start` candidates conflicting with a published sidecar or `bundled_probe_version`.
 pub(crate) fn head_start_matches(candidate: &Server) -> bool {
+    // [QJ-ICH] Only ensure_service can verify a managed build and its environment.
+    if shell_env::profiled() { return current().is_some_and(|s| s.base == candidate.base && s.auth_header() == candidate.auth_header()); }
     if let Some(cur) = current() && (cur.base != candidate.base || cur.auth_header() != candidate.auth_header()) {
         return false;
     }
@@ -652,6 +654,7 @@ fn spawn_verify(attempt: Attempt, cancel: Arc<AtomicBool>) {
 /// Fast non-spawning initial probe (packages/desktop/src/main/service/sidecar-probe.ts,
 /// background-service.ts:44-50).
 fn probe_initial() -> Option<ConnectedService> {
+    if shell_env::profiled() { return None; }
     let (reuse, isolated) = server_flags();
     let file = registration_file(reuse, isolated, None)?;
     let required = bundled_probe_version();
@@ -710,6 +713,7 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
         shell_env::apply_saved_service_env(&mut env, saved);
     }
 
+    shell_env::stamp(&mut env, resolved.staged_binary.as_deref());
     let bundled_version = if reuse || !resolved.bundled { None } else { resolved.version.clone() };
     let version = match policy {
         VersionPolicy::Standard => {

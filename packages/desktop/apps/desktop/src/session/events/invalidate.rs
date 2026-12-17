@@ -14,6 +14,7 @@ impl App {
             "provider.updated"
                 | "model.updated"
                 | "config.updated"
+                | "location.shutdown" // [QJ-ICH] location.reload
                 | "credential.updated"
                 | "credential.switched"
                 | "integration.updated"
@@ -39,12 +40,12 @@ impl App {
                 crate::connect::PickerList::Models,
             ],
             "model.updated" => &[crate::connect::PickerList::Models],
-            "config.updated" => &[
+            "config.updated" | "agent.updated" | "location.shutdown" => &[
+                crate::connect::PickerList::Agents,
                 crate::connect::PickerList::Config,
                 crate::connect::PickerList::Providers,
                 crate::connect::PickerList::Models,
             ],
-            "agent.updated" => &[crate::connect::PickerList::Agents],
             _ => &[],
         };
         if !lists.is_empty() {
@@ -59,7 +60,7 @@ impl App {
                     changed = true;
                 }
             }
-            if ty == "agent.updated" {
+            if matches!(ty, "agent.updated" | "config.updated" | "location.shutdown") {
                 self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
             }
         }

@@ -169,7 +169,11 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
     // Popover-backed pills follow hover and open state so returning focus on dismissal keeps the
     // keyboard focus ring (`focus_inset`) without expanding the closed pill.
     let focused = !pill.popover_backed && plugins.titlebar_focus.as_deref() == Some(key);
-    let open = hovered || active || focused;
+    // [QJ-ICH] Keep a compact account status visible. Expand to identity on hover or focus.
+    let account = key == "qj-ich.workbench-btn";
+    let open = account || hovered || active || focused;
+    let label_color = if account { p.accent } else { label_color };
+    let icon_color = if account { p.accent } else { icon_color };
     let side = if vertical { 28.0 } else { 20.0 };
     let busy = pill.busy;
     let reduced = *app.appearance_state.reduced_motion;
@@ -211,7 +215,12 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
     };
     let label_font = rune::TextStyle::new(11.0, 530.0).lh(16.0);
     let label_font = if pill.working { label_font.features("\"tnum\"") } else { label_font };
-    let label = text(pill.label.clone())
+    let caption = if account && (hovered || focused) {
+        pill.title.as_deref().unwrap_or(&pill.label)
+    } else {
+        &pill.label
+    };
+    let label = text(caption.to_owned())
         .key("label")
         .font(label_font)
         .color(label_color)

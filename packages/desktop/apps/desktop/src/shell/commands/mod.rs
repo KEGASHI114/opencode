@@ -406,8 +406,6 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
         CommandEntry::<App>::from_key("zoom-reset", opencode_i18n::key!("desktop.menu.actualSize"), order::ZOOM_RESET, |s, tx| s.zoom_by(0, tx))
             .bind_id(Bind::ZoomReset.id()),
     );
-    // [QJ-ICH] Route /feedback to Settings › About rather than the upstream public URL.
-    let _ = order::FEEDBACK;
     // Desktop's `logs.export` (`shell/commands/desktop.tsx`), beside the app menu's Export Logs….
     #[cfg(not(target_arch = "wasm32"))]
     b.add_command(CommandEntry::<App>::from_key(

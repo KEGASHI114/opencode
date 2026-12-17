@@ -113,7 +113,7 @@ impl ConnectHost for App {
 
     fn agent_directory_ref(&self) -> Option<std::borrow::Cow<'_, str>> {
         use std::borrow::Cow;
-        if self.settings_open() { return None; }
+        // [QJ-ICH] Sync runs from Settings. Keep the underlying draft/session directory for its refetch.
         let active = crate::servers::runtime::active(self);
         match &*self.route {
             crate::Route::Session { id, server } if server == active => self

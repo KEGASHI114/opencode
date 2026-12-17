@@ -2,6 +2,7 @@ export * as PluginSupervisor from "./supervisor.js"
 
 import { Event } from "@opencode/schema/config"
 import { Cause, Effect, Layer, Queue, Stream } from "effect"
+import { Config } from "../config.js"
 import { ConfigPluginSource } from "../config/plugin/source.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "../bus.js"
@@ -21,6 +22,7 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
   operations: readonly ConfigPluginSource.Operation[],
   install: boolean,
   running: ReadonlyMap<string, Plugin.Generation>,
+  guarded: ReadonlySet<string>,
 ) {
   const matches = (selector: string, target: string) =>
     selector === "*" || (selector.endsWith(".*") ? target.startsWith(selector.slice(0, -1)) : selector === target)
@@ -35,7 +37,7 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
     if (operation.type === "remove") {
       if (operation.target === "*") failures.clear()
       plugins()
-        .filter((plugin) => matches(operation.target, plugin.id) && !PluginInternal.guarded.has(plugin.id))
+        .filter((plugin) => matches(operation.target, plugin.id) && !guarded.has(plugin.id))
         .forEach((plugin) => enabled.delete(plugin.id))
       continue
     }
@@ -118,6 +120,7 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
 
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
+    const config = yield* Config.Service
     const registry = yield* Plugin.Service
     const sdk = yield* SdkPlugins.Service
     const instance = yield* InstancePlugins.Service
@@ -152,7 +155,8 @@ export const layer = Layer.effectDiscard(
       const post = internal.post
       const operations = yield* sources.operations()
       // Activate everything available locally before waiting on missing package installs.
-      const immediate = yield* resolve(modules, pre, post, operations, false, running)
+      const guarded = PluginInternal.guarded(config) // [QJ-ICH]
+      const immediate = yield* resolve(modules, pre, post, operations, false, running, guarded)
       const source = (source: Plugin.Source) =>
         source.type === "package"
           ? {
@@ -168,7 +172,7 @@ export const layer = Layer.effectDiscard(
         )
       yield* apply(immediate)
       const resolved = immediate.pending.length
-        ? yield* resolve(modules, pre, post, operations, true, running)
+        ? yield* resolve(modules, pre, post, operations, true, running, guarded)
         : immediate
       if (resolved !== immediate) yield* apply(resolved)
       running = resolved.packages

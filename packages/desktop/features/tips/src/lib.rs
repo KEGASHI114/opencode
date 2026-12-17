@@ -62,10 +62,6 @@ pub trait TipsHost: opencode_kernel::AppEnv {
     fn write_json(&self, ns: &str, key: &str, val: &serde_json::Value);
     fn show_tip_toast(&mut self, tip: Tip) -> u64;
     fn dismiss_toast(&mut self, id: u64);
-    /// Opens the tip's install destination after the user presses its Install button.
-    fn open_tip_target(&mut self, tip: Tip, tx: &mut Tx) {
-        harness_log::open_url(tx, tip.url());
-    }
 }
 
 #[derive(Default)]
@@ -224,10 +220,9 @@ pub fn dismissed(host: &mut dyn TipsHost, toast: u64, _tx: &mut Tx) {
     run(host, Event::Handled { toast, history, now: now_ms() });
 }
 
-/// The tip's Install: it's done, and its page opens.
-pub fn installed(host: &mut dyn TipsHost, toast: u64, tip: Tip, tx: &mut Tx) {
+/// [QJ-ICH] Close legacy tip toasts locally.
+pub fn installed(host: &mut dyn TipsHost, toast: u64, _tip: Tip, tx: &mut Tx) {
     dismissed(host, toast, tx);
-    host.open_tip_target(tip, tx);
 }
 
 /// Shows `tip` immediately outside normal pacing (for scene previews).

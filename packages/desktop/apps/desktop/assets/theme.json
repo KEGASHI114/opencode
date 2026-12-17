@@ -317,7 +317,7 @@
   "text-text-code-accent": "yellow-400",
   "text-text-code-path": "blue-300",
   "text-text-contrast": "#fcfdfbff",
-  "text-text-faint": "grey-600",
+  "text-text-faint": "grey-500",
   "text-text-inverse": "grey-1100",
   "text-text-muted": "#aab2aeff"
  },

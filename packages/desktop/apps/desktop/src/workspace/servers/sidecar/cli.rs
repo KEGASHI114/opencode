@@ -3,7 +3,7 @@
 //! desktop-cli-state.ts, cli-version.ts, cli-stages.ts).
 //!
 //! When a bundled opencode-cli is shipped alongside the app, it is resolved, version-checked,
-//! and atomically staged into <data>/cli/<version>-<arch>/ identically to official Desktop.
+//! and atomically staged into <data>/cli/<version>-<arch>-<sha256>/ identically to official Desktop.
 //! Until release packaging bundles opencode-cli, resolution falls back cleanly to the user's
 //! installed opencode binary (on PATH / login-shell PATH, ~/.opencode/bin,
 //! ~/.bun/bin, ~/.local/bin) or official OpenCode Desktop's staged/bundled CLI.
@@ -295,6 +295,12 @@ fn resolve_uncached(env: &BTreeMap<String, String>, isolated: bool) -> Result<Re
         });
     }
 
+    // [QJ-ICH] An upstream CLI cannot stamp a managed registration. Repeatedly
+    // starting and replacing it would never produce a compatible service.
+    if super::shell_env::profiled() {
+        return Err("The managed desktop requires its bundled CLI".into());
+    }
+
     // 3. System-installed opencode CLI or official OpenCode Desktop's CLI.
     if let Some(command) = find_system_or_official_cli(env) {
         return Ok(ResolvedCli { version: None, command, staged_binary: None, bundled: false });
@@ -307,6 +313,13 @@ fn find_bundled_cli(isolated: bool) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let exe_dir = exe.parent()?;
     let name = if !packaged() && isolated { dev_executable_name() } else { executable_name() };
+    // [QJ-ICH] A stock CLI elsewhere in /usr/bin cannot attest the museum profile.
+    #[cfg(target_os = "linux")]
+    if let Some(slug) = option_env!("OPENCODE_RUNE_PACKAGE_SLUG")
+        && option_env!("OPENCODE_RUNE_BUNDLE_ID") == Some("cn.zj.qujiang.ich-assistant")
+    {
+        return exe_dir.parent().map(|prefix| prefix.join("share").join(slug).join(name));
+    }
     let mut candidates = Vec::new();
     #[cfg(target_os = "macos")]
     if let Some(contents) = exe_dir.parent() {
@@ -389,13 +402,15 @@ fn run_version(binary: &Path) -> Result<String, String> {
 }
 
 /// installCli (packages/desktop/src/main/service/desktop-cli.ts:132-155): atomically copies
-/// the bundled CLI to <data>/cli/<version>-<arch>/opencode-cli[.exe] so running servers never
+/// the bundled CLI to a content-addressed directory so running servers never
 /// lock the app bundle during updates.
 fn stage_cli(source: &Path, version: &str) -> Result<PathBuf, String> {
     let data = crate::dirs::data().ok_or_else(|| "App data directory unavailable".to_owned())?;
-    let directory = data.join("cli").join(stage_name(version));
+    // [QJ-ICH] The same release version can be rebuilt with a different Core.
+    let hash = checksum(source).map_err(|e| format!("Failed hashing bundled CLI: {e}"))?;
+    let directory = data.join("cli").join(format!("{}-{hash}", stage_name(version)));
     let destination = directory.join(executable_name());
-    if destination.is_file() {
+    if checksum(&destination).is_ok_and(|existing| existing == hash) {
         return Ok(destination);
     }
     std::fs::create_dir_all(&directory).map_err(|e| format!("Failed creating CLI stage dir: {e}"))?;
@@ -406,10 +421,14 @@ fn stage_cli(source: &Path, version: &str) -> Result<PathBuf, String> {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755));
     }
+    if !checksum(&temp).is_ok_and(|staged| staged == hash) {
+        let _ = std::fs::remove_file(&temp);
+        return Err("CLI stage checksum mismatch".into());
+    }
     if let Err(e) = std::fs::rename(&temp, &destination) {
         let _ = std::fs::remove_file(&temp);
         // Another instance/window may have won the rename race.
-        if destination.is_file() {
+        if checksum(&destination).is_ok_and(|existing| existing == hash) {
             return Ok(destination);
         }
         return Err(format!("Failed staging CLI executable: {e}"));
@@ -564,4 +583,13 @@ fn find_official_app_cli() -> Option<PathBuf> {
         candidates.push(PathBuf::from(dir).join("resources").join("opencode-cli"));
     }
     candidates.into_iter().find(|p| p.is_file())
+}
+
+// [QJ-ICH] Stream the executable on the resolver worker.
+fn checksum(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
 }

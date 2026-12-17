@@ -14,54 +14,12 @@ const LABEL = Object.freeze({ size: 11, lineHeight: 16, color: "text-muted" });
 const CARD = Object.freeze({ w: "full", pad: 12, gap: 8, radius: 10, fill: "surface-1", border: "border-base", borderWidth: 1 });
 
 const QUICK_TASKS = [
-    {
-        id: "activity",
-        tag: "活动档案",
-        tone: "accent",
-        title: "填写活动材料",
-        short: "补齐现场与签到信息，生成活动记录与方案",
-        desc: "检查当前活动文件夹，补齐信息后生成活动记录与方案（宋体、不覆写原稿）。",
-        profile: "writer",
-        prompt: "请以「活动材料专员」身份检查当前文件夹的照片和文档，先列出待确认字段，再生成活动记录与活动方案 .docx。",
-    },
-    {
-        id: "publicity",
-        tag: "宣传撰稿",
-        tone: "status-warning",
-        title: "写宣传推文",
-        short: "结合素材与非遗名录，撰写推文、通稿或预告",
-        desc: "基于活动素材与馆内非遗名录，撰写公众号推文、新闻通稿或活动预告。",
-        profile: "writer",
-        prompt: "请以「宣传文案专员」身份，先查看当前文件夹素材并检索馆内名录核对出处，撰写一篇公众号推文（附 3 个备选标题与发布前核对清单）。",
-    },
-    {
-        id: "archive",
-        tag: "名录检索",
-        tone: "status-info",
-        title: "查非遗名录",
-        short: "只读检索 1–10 批非遗名录，逐条标注出处",
-        desc: "只读检索 1–10 批非遗名录与街区档案索引，回答问题并逐条标注出处。",
-        profile: "fast",
-        prompt: "请以「名录台账助手」身份检索馆内非遗名录，回答以下问题并逐条标注 [出处：文件名 · 批次 · 位置]：",
-    },
-    {
-        id: "review",
-        tag: "成稿校对",
-        tone: "status-success",
-        title: "校对已有文档",
-        short: "核查字体、编号、图片比例与隐私合规",
-        desc: "只读核查活动 Word 字体、编号、图片比例、跨页一致与隐私合规。",
-        profile: "writer",
-        prompt: "请以「材料校对员」身份以只读模式校对当前文件夹中的活动 .docx 成稿，输出格式、事实与隐私核查报告，不要修改原文件。",
-    },
+    { id: "activity", agent: "活动材料专员", profile: "writer", tone: "accent" },
+    { id: "publicity", agent: "宣传文案专员", profile: "writer", tone: "status-warning" },
+    { id: "archive", agent: "名录台账助手", profile: "default", tone: "status-info" },
+    { id: "review", agent: "材料校对员", profile: "writer", tone: "status-success" },
 ];
-
-const PROFILES = [
-    { id: "default", label: "默认" },
-    { id: "writer", label: "撰稿" },
-    { id: "vision", label: "识图(私有)" },
-    { id: "fast", label: "快速" },
-];
+const PROFILES = ["default", "writer", "vision", "fast"];
 
 module.exports = plugin.defineWindow((ctx) => {
     const I18n = ctx.GetService("I18n");
@@ -79,303 +37,394 @@ module.exports = plugin.defineWindow((ctx) => {
     const curPwEd = ctx.CreateEditor("");
     const newPwEd = ctx.CreateEditor("");
 
+    const Servers = ctx.GetService("Servers");
     const state = {
-        busy: false,
-        status: null,
-        error: "",
-        testChecks: null,
-        missingScript: false,
+        busy: false, status: null, error: "", activation: "", syncFailure: "", testChecks: null,
+        lastPrompt: "", confirmStop: false, timer: null, delay: 300, flushing: false,
     };
-
     let titlebarItem = null;
 
     function redraw() {
         changed.Fire();
-        if (titlebarItem) {
-            try {
-                titlebarItem.Refresh();
-            } catch (_) {}
-        }
+        if (titlebarItem) titlebarItem.Refresh();
     }
 
-    async function runSyncCli(args, stdinObj) {
+    function local() {
+        return Server.IsLive() && Server.IsLocal() && Servers.Current() === "local";
+    }
+
+    function phase() {
+        const st = state.status;
+        if (!st || !st.logged_in) return "out";
+        if (st.must_change_password || (st.user && st.user.must_change_password)) return "change";
+        if (st.role_mismatch) return "mismatch";
+        if (!st.has_api_key) return "key";
+        if (state.activation || state.syncFailure || st.sync_error) return "error";
+        return "ready";
+    }
+
+    function identity() {
+        const st = state.status;
+        if (!st || !st.logged_in || !st.user) return "";
+        return st.user.username + " · " + (st.role || st.user.role);
+    }
+
+    function notices() {
+        const st = state.status;
+        const items = [];
+        if (st && st.logged_in) {
+            if (phase() === "change") items.push(I18n.T("status.mustChange"));
+            if (st.role_mismatch) items.push(st.error || st.sync_error || I18n.T("status.mismatch") + " --role " + st.role);
+            if (st.installed_role_unknown) items.push(I18n.T("status.upgrade"));
+            if (st.role_capped) items.push(I18n.T("status.capped") + " (" + st.installed_role + ")");
+            if (st.has_api_key === false && phase() !== "change") items.push(I18n.T("status.key"));
+            if (st.sync_error && items.indexOf(st.sync_error) < 0) items.push(I18n.T("status.sync") + " · " + st.sync_error);
+        }
+        if (st && st.audit_dead_letters > 0) items.push(I18n.T("status.dead") + " · " + st.audit_dead_letters);
+        if (state.activation) items.push(state.activation);
+        if (state.syncFailure && st && !st.sync_error && items.indexOf(state.syncFailure) < 0) items.push(state.syncFailure);
+        if (state.error && items.indexOf(state.error) < 0) items.push(state.error);
+        return items;
+    }
+
+    async function runSyncCli(args, input) {
+        const cmd = args[0];
         const spec = {
             program: PYTHON_BIN,
             args: [SYNC_SCRIPT, ...args],
-            timeout: 25,
+            timeout: cmd === "status" ? 15 : (cmd === "logout" || cmd === "flush-audit" ? 30 : 75),
         };
-        if (stdinObj !== undefined) {
-            spec.stdin = JSON.stringify(stdinObj);
-        }
+        if (input !== undefined) spec.stdin = JSON.stringify(input);
         let out;
         try {
             out = await Process.RunAsync(spec);
-        } catch (err) {
-            return { ok: false, error: String(err), missing: false };
-        }
-        const stdout = (out.stdout || "").trim();
-        const stderr = (out.stderr || "").trim();
-        if (!out.ok && (stderr.indexOf("No such file") >= 0 || stderr.indexOf("can't open file") >= 0)) {
-            return { ok: false, error: I18n.T("status.notInstalled"), missing: true };
-        }
-        if (stdout) {
-            try {
-                return JSON.parse(stdout);
-            } catch (_) {
-                return { ok: out.ok, error: stdout };
+            // Business errors (exit 1) also carry a complete response, including self-test results.
+            const result = JSON.parse(out.stdout);
+            if (result && typeof result === "object" && typeof result.ok === "boolean") {
+                result.ok = result.ok && out.ok === true && out.code === 0;
+                if (!result.ok && !result.error) result.error = I18n.T("status.failed");
+                return result;
+            }
+        } catch (_) {
+            if (out && out.timedOut) return { ok: false, error: I18n.T("status.timeout") };
+            if (!out || (out.stderr || "").indexOf("can't open file") >= 0) {
+                return { ok: false, error: I18n.T("status.notInstalled") };
             }
         }
-        return { ok: out.ok, error: stderr || out.error || `exit ${out.code}` };
+        return { ok: false, error: I18n.T("status.failed") };
     }
 
     async function refreshStatus() {
-        const res = await runSyncCli(["status"]);
-        state.missingScript = Boolean(res.missing);
-        if (res.ok) {
-            state.status = res;
-            state.error = "";
-            if (res.hub_url && !hubUrlEd.Text()) {
-                hubUrlEd.SetText(String(res.hub_url));
-            }
-        } else {
-            state.status = null;
-            state.error = res.error || "";
+        const result = await runSyncCli(["status"]);
+        state.status = result.ok ? result : null;
+        if (!result.ok) state.error = result.error;
+        if (result.ok && !result.logged_in) {
+            state.activation = "";
+            state.syncFailure = "";
+        }
+        if (result.hub_url && !hubUrlEd.Text()) hubUrlEd.SetText(result.hub_url);
+        if (phase() === "out" || phase() === "change") {
+            if (state.timer) state.timer.cancel();
+            state.timer = null;
+            state.delay = 300;
+        } else if (!state.timer && !state.flushing) {
+            scheduleFlush();
         }
         redraw();
+    }
+
+    function scheduleFlush() {
+        if (state.timer) state.timer.cancel();
+        state.timer = task.delay(state.delay, async () => {
+            state.timer = null;
+            if (state.busy) {
+                scheduleFlush();
+                return;
+            }
+            await flushAudit();
+        });
+    }
+
+    async function flushAudit() {
+        if (state.flushing || phase() === "out" || phase() === "change") return;
+        state.flushing = true;
+        try {
+            const res = await runSyncCli(["flush-audit"]);
+            state.delay = res.ok && !(res.errors && res.errors.length) ? 300 : Math.min(1800, state.delay * 2);
+            await refreshStatus();
+        } finally {
+            state.flushing = false;
+            if (phase() !== "out" && phase() !== "change") scheduleFlush();
+        }
+    }
+
+    async function perform(action) {
+        if (state.busy || state.flushing) {
+            Toast.Info(I18n.T("status.busy"));
+            return;
+        }
+        state.busy = true;
+        state.error = "";
+        redraw();
+        try {
+            await action();
+        } catch (_) {
+            state.error = I18n.T("status.failed");
+            Toast.Error(state.error);
+        } finally {
+            state.busy = false;
+            redraw();
+        }
+    }
+
+    async function failure(result) {
+        state.error = result.error;
+        if (result.status === 401) {
+            state.error += " · " + I18n.T("status.expired");
+            state.activation = I18n.T("status.expired");
+        }
+        await refreshStatus();
+        Toast.Error(state.error);
+    }
+
+    async function sync(force) {
+        if (phase() === "out" || phase() === "change" || phase() === "mismatch") {
+            Layout.OpenSettings("account");
+            Toast.Info(I18n.T("badge." + phase()));
+            return;
+        }
+        const res = await runSyncCli(force ? ["sync", "--force", "--skip-reload"] : ["sync", "--skip-reload"]);
+        if (!res.ok) {
+            await failure(res);
+            if (state.status && state.status.logged_in) state.syncFailure = res.error;
+            return;
+        }
+        state.syncFailure = "";
+        if (force || res.changed === true) {
+            state.activation = I18n.T("status.remote");
+            if (local()) {
+                state.activation = I18n.T("status.reload");
+                try {
+                    const reply = await Server.RequestAsync("POST", "/api/location/reload", undefined, { server: "local" });
+                    // The v2 endpoint normally returns 204. Check any explicit acknowledgement as well.
+                    const applied = reply.json ? reply.json.ok === true : !(reply.text || "").trim();
+                    if (reply.ok && applied && local() && Composer.RefreshCatalogs()) state.activation = "";
+                } catch (_) {
+                    state.activation = I18n.T("status.reload");
+                }
+            }
+        }
+        await refreshStatus();
+        if (state.activation) Toast.Error(state.activation);
+        else if (res.has_api_key === false || phase() === "key") Toast.Info(I18n.T("status.key"));
+        else if (phase() === "ready") Toast.Success(I18n.T(res.changed || force ? "status.loaded" : "status.latest"));
+        await flushAudit();
     }
 
     async function doSync(force) {
-        state.busy = true;
-        redraw();
-        const res = await runSyncCli(force ? ["sync", "--force"] : ["sync"]);
-        if (res.ok) {
-            try {
-                await Server.RequestAsync("POST", "/api/location/reload");
-            } catch (_) {}
-            await runSyncCli(["flush-audit"]);
-            Toast.Success(res.changed ? `已同步模型清单 v${res.manifest_version ?? "?"}` : "当前已是最新模型清单");
-        } else {
-            Toast.Error("同步失败", res.error || "");
-        }
-        state.busy = false;
-        await refreshStatus();
-    }
-
-    async function doLogin() {
-        const username = userEd.Text().trim();
-        const password = passEd.Text();
-        const hubUrl = hubUrlEd.Text().trim();
-        if (!username || !password) {
-            Toast.Info("请输入用户名和密码");
-            return;
-        }
-        state.busy = true;
-        redraw();
-        const res = await runSyncCli(["login", "--json-stdin"], { hub_url: hubUrl, username, password });
-        passEd.SetText("");
-        if (res.ok) {
-            Toast.Success("登录成功");
+        await perform(async () => {
             await refreshStatus();
-            if (!res.must_change_password) {
-                state.busy = false;
-                await doSync(true);
-                return;
-            }
-        } else {
-            Toast.Error("登录失败", res.error || "");
-        }
-        state.busy = false;
-        redraw();
+            await sync(force);
+        });
     }
 
-    async function doChangePassword() {
-        const current_password = curPwEd.Text();
-        const new_password = newPwEd.Text();
-        if (!current_password || new_password.length < 8) {
-            Toast.Info("请输入当前密码及至少 8 位新密码");
+    // Pin both reads and interrupts to the bundled server, even if the active tab changes.
+    async function activeSessions() {
+        const reply = await Server.RequestAsync("GET", "/api/session/active", undefined, { server: "local" });
+        if (!reply.ok || !reply.json || !reply.json.data) return null;
+        return Object.keys(reply.json.data);
+    }
+
+    async function idleBeforeSwitch(stop) {
+        const ids = await activeSessions();
+        if (!ids) {
+            state.error = I18n.T("status.unavailable");
+            return false;
+        }
+        if (!ids.length) return true;
+        if (!stop) {
+            state.error = I18n.T("status.running");
+            state.confirmStop = true;
+            return false;
+        }
+        for (let i = 0; i < ids.length; i++) {
+            const path = "/api/session/" + Server.EncodeUri(ids[i]) + "/interrupt?resume=false";
+            const reply = await Server.RequestAsync("POST", path, undefined, { server: "local" });
+            if (!reply.ok) {
+                state.error = I18n.T("status.running");
+                return false;
+            }
+        }
+        const remaining = await activeSessions();
+        if (remaining && !remaining.length) return true;
+        state.error = I18n.T("status.running");
+        return false;
+    }
+
+    async function authenticate(change) {
+        const username = userEd.Text().trim();
+        if (change ? !curPwEd.Text() || newPwEd.Text().length < 8 : !username || !passEd.Text()) {
+            Toast.Info(I18n.T(change ? "form.invalidNew" : "form.invalid"));
             return;
         }
-        state.busy = true;
-        redraw();
-        const res = await runSyncCli(["change-password", "--json-stdin"], { current_password, new_password });
+        if (!change && !(await idleBeforeSwitch(state.confirmStop))) return;
+        state.confirmStop = false;
+        const input = change
+            ? { current_password: curPwEd.Text(), new_password: newPwEd.Text() }
+            : { hub_url: hubUrlEd.Text().trim(), username, password: passEd.Text() };
+        passEd.SetText("");
         curPwEd.SetText("");
         newPwEd.SetText("");
-        if (res.ok) {
-            Toast.Success("密码已更新，正在同步配置");
-            await refreshStatus();
-            state.busy = false;
-            await doSync(true);
+        const res = await runSyncCli([change ? "change-password" : "login", "--json-stdin"], input);
+        if (!res.ok) {
+            await failure(res);
             return;
         }
-        Toast.Error("修改密码失败", res.error || "");
-        state.busy = false;
-        redraw();
-    }
-
-    async function doTest() {
-        state.busy = true;
-        redraw();
-        const args = ["test"];
-        const hu = hubUrlEd.Text().trim();
-        if (hu) {
-            args.push("--hub-url", hu);
-        }
-        const res = await runSyncCli(args);
-        state.testChecks = Array.isArray(res.checks) ? res.checks : null;
-        if (res.ok) {
-            Toast.Success("中心与模型链路正常");
-        } else {
-            Toast.Error("部分检查未通过", res.error || "");
-        }
-        state.busy = false;
-        redraw();
+        state.testChecks = null;
+        state.activation = "";
+        await refreshStatus();
+        if (!res.must_change_password && phase() !== "mismatch" && phase() !== "change") await sync(true);
     }
 
     async function doLogout() {
-        state.busy = true;
-        redraw();
-        await runSyncCli(["logout"]);
+        // A forced-change account is never allowed to start work. Keep its logout
+        // available even when the local server is disconnected.
+        if (phase() !== "change" && !(await idleBeforeSwitch(state.confirmStop))) return;
+        state.confirmStop = false;
+        await flushAudit();
+        const res = await runSyncCli(["logout"]);
+        if (!res.ok) {
+            await failure(res);
+            return;
+        }
+        curPwEd.SetText("");
+        newPwEd.SetText("");
         state.testChecks = null;
-        Toast.Info("已退出登录");
-        state.busy = false;
+        state.activation = "";
+        state.lastPrompt = "";
         await refreshStatus();
+        if (local()) Composer.RefreshCatalogs();
+        Toast.Info(I18n.T(res.remote_revoked === false ? "status.revocation" : "status.logout"));
     }
 
-    function launchTask(taskItem) {
-        if (!Composer.Active()) {
-            Toast.Info(I18n.T("toast.openFolderFirst"));
+    async function doTest() {
+        await perform(async () => {
+            const url = hubUrlEd.Text().trim();
+            const res = await runSyncCli(url ? ["test", "--hub-url", url] : ["test"]);
+            state.testChecks = Array.isArray(res.checks) ? res.checks : null;
+            if (res.ok) Toast.Success(I18n.T("status.testOk"));
+            else Toast.Error(I18n.T("status.testFailed"), res.error);
+        });
+    }
+
+    function canChoose() {
+        if (state.busy || phase() !== "ready" || !local()) {
+            Layout.OpenSettings("account");
+            Toast.Info(I18n.T(state.busy ? "status.busy" : (!local() ? "status.local" : "badge." + phase())));
+            return false;
+        }
+        if (Composer.Active()) return true;
+        Toast.Info(I18n.T("toast.openFolderFirst"));
+        return false;
+    }
+
+    function launchTask(item) {
+        if (!canChoose()) return;
+        const st = state.status;
+        const role = st.role_capped ? st.installed_role : st.role;
+        if (item.id === "activity" && (role === "readonly" || role === "reviewer")) {
+            Toast.Info(I18n.T("status.restricted"));
             return;
         }
-        try {
-            Composer.SetModel("ich", taskItem.profile);
-        } catch (_) {}
-        Composer.SetText(taskItem.prompt);
+        const draft = Composer.Text();
+        if (draft.trim() && draft !== state.lastPrompt) {
+            Toast.Info(I18n.T("status.draft"));
+            return;
+        }
+        const agent = Composer.SetAgent(item.agent);
+        const model = agent && Composer.TrySetModel("ich", item.profile);
+        state.lastPrompt = I18n.T("task." + item.id + ".prompt");
+        Composer.SetText(state.lastPrompt);
         Composer.Focus();
+        const prompt = state.lastPrompt;
+        // Picker mutations are queued by the host. Read the committed selection on the next frame.
+        task.spawn(async () => {
+            await task.wait();
+            const chosen = Composer.Model();
+            if (agent && model && Composer.IsAgent(item.agent) && chosen && chosen.providerId === "ich" &&
+                chosen.modelId === item.profile && Composer.Text() === prompt) {
+                Toast.Success(I18n.T("task." + item.id + ".title"), item.agent + " · ich/" + item.profile);
+                return;
+            }
+            Toast.Info(I18n.T("status.pick"));
+        });
     }
 
-    function switchProfile(profileId) {
-        if (!Composer.Active()) {
-            Toast.Info(I18n.T("toast.openFolderFirst"));
-            return;
-        }
-        try {
-            Composer.SetModel("ich", profileId);
-            const matched = PROFILES.find((p) => p.id === profileId);
-            Toast.Success(`已切换模型档位：${matched ? matched.label : profileId}`);
-        } catch (err) {
-            Toast.Error("切换档位失败（请先同步中心清单）", String(err));
-        }
+    function switchProfile(id) {
+        if (!canChoose()) return;
+        const accepted = Composer.TrySetModel("ich", id);
+        task.spawn(async () => {
+            await task.wait();
+            const chosen = Composer.Model();
+            if (accepted && chosen && chosen.providerId === "ich" && chosen.modelId === id) {
+                Toast.Success(I18n.T("profile." + id), "ich/" + id);
+                return;
+            }
+            Toast.Info(I18n.T("status.model"));
+        });
     }
 
     function renderAccountBlock(prefix) {
         const st = state.status;
-        if (state.missingScript) {
-            return ui.col({ key: `${prefix}-miss`, ...CARD }, [
-                ui.text(I18n.T("status.notInstalled"), BODY),
-            ]);
-        }
         const nodes = [];
-        if (st && st.logged_in && st.user) {
-            const u = st.user;
-            nodes.push(
-                ui.text(`${u.display_name || u.username}（${u.username} · ${u.role}）`, H2, { key: `${prefix}-who` }),
-                ui.text(
-                    `清单 v${st.manifest_version ?? "-"} · 策略 v${st.policy_version ?? "-"} · 待上传审计 ${st.audit_pending ?? 0} 条`,
-                    BODY,
-                    { key: `${prefix}-meta` }
-                )
-            );
-            if (u.must_change_password) {
-                nodes.push(
-                    ui.text(I18n.T("status.mustChange"), LABEL, { key: `${prefix}-mcp`, color: "status-warning" }),
-                    ui.field({ key: `${prefix}-curpw`, editor: curPwEd, placeholder: "当前密码", secure: true, size: "small" }),
-                    ui.field({ key: `${prefix}-newpw`, editor: newPwEd, placeholder: "新密码（至少 8 位）", secure: true, size: "small" }),
-                    ui.button({
-                        key: `${prefix}-savepw`,
-                        text: I18n.T("btn.savePw"),
-                        variant: "primary",
-                        size: "small",
-                        disabled: state.busy,
-                        onPress: () => task.spawn(doChangePassword),
-                    })
-                );
-            } else {
-                nodes.push(
-                    ui.row({ key: `${prefix}-acts`, gap: 6, wrap: true }, [
-                        ui.button({
-                            key: `${prefix}-sync`,
-                            text: I18n.T("btn.sync"),
-                            variant: "primary",
-                            size: "small",
-                            disabled: state.busy,
-                            onPress: () => task.spawn(() => doSync(false)),
-                        }),
-                        ui.button({
-                            key: `${prefix}-test`,
-                            text: I18n.T("btn.test"),
-                            variant: "outline",
-                            size: "small",
-                            disabled: state.busy,
-                            onPress: () => task.spawn(doTest),
-                        }),
-                        ui.button({
-                            key: `${prefix}-logout`,
-                            text: I18n.T("btn.logout"),
-                            variant: "ghost",
-                            size: "small",
-                            disabled: state.busy,
-                            onPress: () => task.spawn(doLogout),
-                        }),
-                    ])
-                );
-            }
+        function button(key, action, primary) {
+            return ui.button({
+                key: prefix + "-" + key, text: I18n.T("btn." + key),
+                variant: primary ? "primary" : "outline", size: "small", disabled: state.busy,
+                onPress: () => task.spawn(action),
+            });
+        }
+        function field(key, editor, secure) {
+            return ui.field({ key: prefix + "-" + key, editor, placeholder: I18n.T("form." + key), secure, size: "small" });
+        }
+        if (phase() !== "out") {
+            nodes.push(ui.text(identity(), H2));
+            nodes.push(ui.text(I18n.T("meta.manifest") + " " + (st.manifest_version || "–") + " · " +
+                I18n.T("meta.policy") + " " + (st.policy_version || "–") + " · " +
+                I18n.T("meta.pending") + " " + (st.audit_pending || 0), BODY));
         } else {
-            nodes.push(
-                ui.row({ key: `${prefix}-out-row`, align: "center", gap: 6 }, [
-                    ui.col({ w: 6, h: 6, radius: 3, fill: "status-warning" }, []),
-                    ui.text(I18n.T("status.signedOut"), BODY, { key: `${prefix}-out` }),
-                ]),
-                ui.text("中心服务地址", LABEL, { key: `${prefix}-url-lbl` }),
-                ui.field({ key: `${prefix}-url`, editor: hubUrlEd, placeholder: "https://.../ich-hub", size: "small" }),
-                ui.text("用户名", LABEL, { key: `${prefix}-usr-lbl` }),
-                ui.field({ key: `${prefix}-usr`, editor: userEd, placeholder: "请输入馆内分配的用户名", size: "small" }),
-                ui.text("密码", LABEL, { key: `${prefix}-pwd-lbl` }),
-                ui.field({ key: `${prefix}-pwd`, editor: passEd, placeholder: "请输入密码", secure: true, size: "small" }),
-                ui.row({ key: `${prefix}-lacts`, gap: 6, wrap: true }, [
-                    ui.button({
-                        key: `${prefix}-login`,
-                        text: I18n.T("btn.login"),
-                        variant: "primary",
-                        size: "small",
-                        disabled: state.busy,
-                        onPress: () => task.spawn(doLogin),
-                    }),
-                    ui.button({
-                        key: `${prefix}-ltest`,
-                        text: I18n.T("btn.test"),
-                        variant: "outline",
-                        size: "small",
-                        disabled: state.busy,
-                        onPress: () => task.spawn(doTest),
-                    }),
-                ])
-            );
+            nodes.push(ui.text(I18n.T("status.signedOut"), H2));
         }
-        if (state.error) {
-            nodes.push(ui.text(state.error, LABEL, { key: `${prefix}-err`, color: "status-warning" }));
-        }
-        if (state.testChecks) {
-            for (let i = 0; i < state.testChecks.length; i++) {
-                const c = state.testChecks[i];
-                nodes.push(
-                    ui.text(`${c.ok ? "[OK]" : "[FAIL]"} ${c.name}: ${c.detail}`, LABEL, {
-                        key: `${prefix}-chk-${i}`,
-                        color: c.ok ? "status-success" : "status-warning",
-                    })
-                );
+        notices().forEach((message, i) => {
+            nodes.push(ui.text(message, { ...BODY, color: "status-warning" }, { key: prefix + "-notice-" + i }));
+        });
+        const actions = [];
+        if (phase() === "out") {
+            nodes.push(ui.text(I18n.T("form.hub"), LABEL), field("url", hubUrlEd, false),
+                field("user", userEd, false), field("password", passEd, true));
+            actions.push(button(state.confirmStop ? "stopLogin" : "login", () => perform(() => authenticate(false)), true));
+        } else {
+            if (phase() === "change") {
+                nodes.push(field("current", curPwEd, true), field("new", newPwEd, true));
+                actions.push(button("savePw", () => perform(() => authenticate(true)), true));
+            } else if (phase() !== "mismatch") {
+                actions.push(button("sync", () => doSync(false), true), button("force", () => doSync(true)));
             }
+            actions.push(button(state.confirmStop ? "stopLogout" : "logout", () => perform(doLogout)));
         }
-        return ui.col({ key: `${prefix}-box`, ...CARD }, nodes);
+        if (phase() !== "change") actions.push(button("test", doTest));
+        nodes.push(ui.row({ key: prefix + "-actions", gap: 6, wrap: true }, actions));
+        if (state.testChecks) {
+            state.testChecks.forEach((c, i) => {
+                const optional = c.required === false;
+                const label = I18n.T(optional ? "check.optional" : "check.required");
+                const mark = c.ok ? "✓" : (optional ? "–" : "×");
+                nodes.push(ui.text(mark + " " + label + " · " + c.name + " · " + (c.detail || ""),
+                    { ...BODY, color: c.ok ? "status-success" : (optional ? "text-muted" : "status-warning") },
+                    { key: prefix + "-check-" + i }));
+            });
+        }
+        return ui.col({ key: prefix + "-box", ...CARD }, nodes);
     }
 
     function renderPanel(view) {
@@ -385,12 +434,12 @@ module.exports = plugin.defineWindow((ctx) => {
                 ui.col({ key: `task-${t.id}`, ...CARD }, [
                     ui.row({ w: "full", align: "center", gap: 6 }, [
                         ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
-                            ui.text(t.title, H2),
-                            ui.text(t.desc, BODY),
+                            ui.text(I18n.T("task." + t.id + ".title"), H2),
+                            ui.text(I18n.T("task." + t.id + ".desc"), BODY),
                         ]),
                         ui.button({
                             key: `go-${t.id}`,
-                            text: "开始",
+                            text: I18n.T("btn.start"),
                             variant: "primary",
                             size: "small",
                             onPress: () => launchTask(t),
@@ -401,11 +450,11 @@ module.exports = plugin.defineWindow((ctx) => {
 
             const profileButtons = PROFILES.map((p) =>
                 ui.button({
-                    key: `prof-${p.id}`,
-                    text: p.label,
+                    key: `prof-${p}`,
+                    text: I18n.T("profile." + p),
                     variant: "outline",
                     size: "small",
-                    onPress: () => switchProfile(p.id),
+                    onPress: () => switchProfile(p),
                 })
             );
 
@@ -445,10 +494,10 @@ module.exports = plugin.defineWindow((ctx) => {
                 ui.col({ w: 3, h: 34, radius: 2, fill: t.tone }, []),
                 ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
                     ui.row({ align: "center", gap: 6 }, [
-                        ui.text(t.title, { size: 13.5, weight: "semibold", lineHeight: 19, color: "text-strong" }),
-                        ui.text(t.tag, { size: 10.5, lineHeight: 15, color: "text-faint" }),
+                        ui.text(I18n.T("task." + t.id + ".title"), { size: 13.5, weight: "semibold", lineHeight: 19, color: "text-strong" }),
+                        ui.text(I18n.T("task." + t.id + ".tag"), { size: 10.5, lineHeight: 15, color: "text-faint" }),
                     ]),
-                    ui.text(t.short, { size: 12, lineHeight: 17, color: "text-muted", wrap: true }),
+                    ui.text(I18n.T("task." + t.id + ".short"), { size: 12, lineHeight: 17, color: "text-muted", wrap: true }),
                 ]),
                 ui.text("→", { size: 13, lineHeight: 18, color: "text-faint" }),
             ]
@@ -456,76 +505,25 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function renderDraftStatus() {
-        if (state.missingScript) {
-            return null;
+        const current = phase();
+        const items = [
+            ui.col({ w: 6, h: 6, radius: 3, fill: current === "ready" ? "status-success" : "status-warning" }, []),
+            ui.col({ grow: 1, shrink: true, minW: 0 }, [
+                ui.text(I18n.T("badge." + current) + " " + identity(), BODY),
+            ]),
+        ];
+        if (current === "ready" || current === "key" || current === "error") {
+            items.push(ui.button({ key: "draft-sync-btn", text: I18n.T("btn.sync"), variant: "ghost", size: "small",
+                disabled: state.busy, onPress: () => task.spawn(() => doSync(false)) }));
         }
-        const st = state.status;
-        if (st && st.logged_in && st.user) {
-            const u = st.user;
-            return ui.row(
-                {
-                    key: "draft-status-in",
-                    w: "full",
-                    pad: 9,
-                    gap: 8,
-                    radius: 8,
-                    fill: "surface-1",
-                    border: "border-weak",
-                    borderWidth: 1,
-                    align: "center",
-                },
-                [
-                    ui.col({ w: 6, h: 6, radius: 3, fill: "status-success" }, []),
-                    ui.col({ grow: 1, shrink: true, minW: 0 }, [
-                        ui.text(
-                            `已登录：${u.display_name || u.username} · 清单 v${st.manifest_version ?? "-"}`,
-                            { size: 12, lineHeight: 17, color: "text-muted", wrap: true }
-                        ),
-                    ]),
-                    ui.button({
-                        key: "draft-sync-btn",
-                        text: I18n.T("btn.sync"),
-                        variant: "ghost",
-                        size: "small",
-                        disabled: state.busy,
-                        onPress: () => task.spawn(() => doSync(false)),
-                    }),
-                    ui.button({
-                        key: "draft-acct-btn",
-                        text: I18n.T("btn.accountSettings"),
-                        variant: "ghost",
-                        size: "small",
-                        onPress: () => Layout.OpenSettings("account"),
-                    }),
-                ]
-            );
-        }
-        return ui.row(
-            {
-                key: "draft-status-out",
-                w: "full",
-                pad: 9,
-                gap: 8,
-                radius: 8,
-                fill: "surface-1",
-                border: "border-weak",
-                borderWidth: 1,
-                align: "center",
+        items.push(ui.button({
+            key: "draft-account", text: I18n.T(current === "out" ? "btn.signInFull" : "btn.accountSettings"),
+            variant: "outline", size: "small", onPress: () => {
+                Layout.OpenSettings("account");
+                task.spawn(refreshStatus);
             },
-            [
-                ui.col({ w: 6, h: 6, radius: 3, fill: "status-warning" }, []),
-                ui.col({ grow: 1, shrink: true, minW: 0 }, [
-                    ui.text(I18n.T("status.signedOutHint"), { size: 12, lineHeight: 17, color: "text-muted", wrap: true }),
-                ]),
-                ui.button({
-                    key: "draft-login-btn",
-                    text: I18n.T("btn.signInFull"),
-                    variant: "outline",
-                    size: "small",
-                    onPress: () => Layout.OpenSettings("account"),
-                }),
-            ]
-        );
+        }));
+        return ui.row({ key: "draft-status", w: "full", wrap: true, pad: 9, gap: 8, align: "center" }, items);
     }
 
     function renderDraftQuickTasks(view) {
@@ -563,12 +561,12 @@ module.exports = plugin.defineWindow((ctx) => {
     titlebarItem = ctx.AddTitlebarItem({
         id: "workbench-btn",
         show() {
-            const st = state.status;
-            const signedIn = Boolean(st && st.logged_in && st.user);
+            const current = phase();
+            const label = I18n.T("badge." + current);
             return {
-                label: signedIn ? I18n.T("panel.title") : I18n.T("btn.signInShort"),
-                title: I18n.T("titlebar.tooltip"),
-                icon: signedIn ? "workbench" : "account",
+                label,
+                title: label + (identity() ? " · " + identity() : ""),
+                icon: current === "ready" ? "workbench" : "account",
             };
         },
         run() {
@@ -606,11 +604,11 @@ module.exports = plugin.defineWindow((ctx) => {
         description: I18n.T("settings.description"),
         icon: "account",
         render: (view) => {
-            const ver = `${changed.Version()}:${state.busy}:${hubUrlEd.Version()}:${userEd.Version()}:${passEd.Version()}:${curPwEd.Version()}:${newPwEd.Version()}`;
+            const ver = `${changed.Version()}:${state.busy}:${hubUrlEd.Version()}:${userEd.Version()}:${passEd.Version()}:${curPwEd.Version()}:${newPwEd.Version()}:${I18n.Locale().id}`;
             return view.Memo("qj-ich-settings", ver, () =>
                 ui.col({ key: "qj-ich-set-root", w: "full", gap: 12, pad: 4 }, [
                     renderAccountBlock("set"),
-                    ui.text("提示：新建对话首屏即可直接点击快捷任务；进入对话后点击右上角「非遗工作台」或输入 /ich 可展开右侧工作台。", LABEL, { key: "set-tip" }),
+                    ui.text(I18n.T("settings.hint"), LABEL, { key: "set-tip" }),
                 ])
             );
         },
@@ -639,11 +637,8 @@ module.exports = plugin.defineWindow((ctx) => {
         },
     });
 
-    // Initial silent status load & audit spool flush
     task.spawn(async () => {
         await refreshStatus();
-        if (state.status && state.status.logged_in) {
-            await runSyncCli(["flush-audit"]);
-        }
+        await flushAudit();
     });
 });

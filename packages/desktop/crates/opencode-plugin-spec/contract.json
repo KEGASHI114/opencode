@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.21",
+  "contract": "1.22",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -2930,7 +2930,11 @@
       { "name": "AttachNote", "kind": "method", "sig": "(spec: ComposerNoteAttachmentSpec) -> string?", "since": "1.15", "doc": "Attaches a structured note card to the active composer, returning its attachment id or `null | undefined`." },
       { "name": "UpdateAttachment", "kind": "method", "sig": "(id: string, patch: ComposerAttachmentPatch) -> boolean", "since": "1.15", "doc": "Updates an existing composer attachment's comment or preview by id." },
       { "name": "DetachAttachment", "kind": "method", "sig": "(id: string) -> boolean", "since": "1.15", "doc": "Removes a composer attachment by id." },
-      { "name": "SendAttachment", "kind": "method", "sig": "(id: string) -> boolean", "since": "1.15", "doc": "Sends a single composer attachment immediately using the active delivery mode without clearing the draft." }
+      { "name": "SendAttachment", "kind": "method", "sig": "(id: string) -> boolean", "since": "1.15", "doc": "Sends a single composer attachment immediately using the active delivery mode without clearing the draft." },
+      { "name": "SetAgent", "kind": "method", "sig": "(agentId: string) -> boolean", "since": "1.22", "doc": "Selects a visible agent in the active composer, returning false when unavailable." },
+      { "name": "IsAgent", "kind": "method", "sig": "(agentId: string) -> boolean", "since": "1.22", "doc": "Returns whether the active composer has the specified agent selected." },
+      { "name": "TrySetModel", "kind": "method", "sig": "(providerId: string, modelId: string) -> boolean", "since": "1.22", "doc": "Selects a listed model in the active composer, returning false when unavailable." },
+      { "name": "RefreshCatalogs", "kind": "method", "sig": "() -> boolean", "since": "1.22", "doc": "Requests fresh agent and model catalogs for the current local server." }
     ] },
     { "name": "Office", "halves": ["window"], "rust": true, "doc": "Office documents laid out and drawn by the host, each on a thread of its own.", "members": [
       { "name": "OpenAsync", "kind": "method", "sig": "(path: string, directory: string, kind: OfficeKind) -> OfficeFile", "yields": true, "doc": "Reads a file of the session's folder `directory` through the server and, when its bytes are a zip archive, opens and lays it out as `kind`." },

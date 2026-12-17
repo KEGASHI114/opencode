@@ -50,37 +50,7 @@ jobs:
         shell: bash
         env:
           INTERNAL_DENY_REGEX: ${{ secrets.INTERNAL_DENY_REGEX }}
-        run: |
-          set -euo pipefail
-          failed=0
-
-          bad_files=$(git ls-files | grep -E '\.(pem|key|p12|pfx|jks|docx|doc|xlsx|xls|pptx|sqlite|sqlite3|db|basalt)$|(^|/)(ich-private/|api_key\.txt$|\.panel_token$|\.deny-regex$|hub\.db$|catalog\.db$)|(^|/)(panel|services/qj-ich-hub)/(keys|usage)\.json$' || true)
-          if [ -n "$bad_files" ]; then
-            echo "::error::Forbidden private/document/key files are tracked in git:"
-            printf '%s\n' "$bad_files"
-            failed=1
-          fi
-
-          secret_hits=$(git grep -n -I -E 'sk-basalt-[A-Za-z0-9_-]{8,}|sk-llm-[A-Za-z0-9_-]{8,}|-----BEGIN (RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----' | cut -d: -f1,2 || true)
-          if [ -n "$secret_hits" ]; then
-            echo "::error::Potential secret or private key material found at:"
-            printf '%s\n' "$secret_hits"
-            failed=1
-          fi
-
-          if [ -n "${INTERNAL_DENY_REGEX:-}" ]; then
-            deny_hits=$(git grep -n -I -i -E -- "$INTERNAL_DENY_REGEX" | cut -d: -f1,2 || true)
-            if [ -n "$deny_hits" ]; then
-              echo "::error::Internal deny-pattern matched at (content redacted):"
-              printf '%s\n' "$deny_hits"
-              failed=1
-            fi
-            echo "Internal deny-regex check passed."
-          else
-            echo "::notice::secrets.INTERNAL_DENY_REGEX is not set; only generic privacy/secret checks ran."
-          fi
-
-          exit "$failed"
+        run: python3 .github/workflows/qj-ich-privacy.py
 
   plan:
     name: Resolve build parameters
@@ -108,7 +78,8 @@ jobs:
             if [[ "$version" == *-smoke* || "$version" == *-p0* ]]; then
               profile="release-quick"
               channel="dev"
-            elif [[ "$version" == *-* ]]; then
+            # [QJ-ICH] Only plain releases and numbered museum releases are stable.
+            elif [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-qj\.[0-9]+)?$ ]]; then
               profile="release-thin"
               channel="dev"
             else
@@ -195,7 +166,9 @@ jobs:
           echo "CLI max GLIBC: ${max_glibc:-none}"
           readelf -d "$cli_bin" | grep NEEDED || true
           mkdir -p "$RUNNER_TEMP/cli-desktop/linux-arm64"
-          cp -al "$cli_bin" "$RUNNER_TEMP/cli-desktop/linux-arm64/opencode"
+          python3 .github/workflows/qj-ich-smoke.py "$cli_bin"
+          install -m 755 "$cli_bin" "$RUNNER_TEMP/cli-desktop/linux-arm64/opencode"
+          (cd "$RUNNER_TEMP/cli-desktop/linux-arm64" && sha256sum opencode > opencode.sha256)
 
       - id: upload
         uses: ./.github/release/upload
@@ -286,6 +259,7 @@ jobs:
           OPENCODE_RUNE_CLI_BIN: ${{ runner.temp }}/in/build-cli-linux-arm64/opencode
           OPENCODE_RUNE_MAX_GLIBC: "2.31"
           OPENCODE_RUNE_ADD_CPU_DESKTOP: "1"
+          OPENCODE_RUNE_EXEC_WRAPPER: "/usr/local/bin/qj-ich"
           OPENCODE_RUNE_PACKAGE_SLUG: "qujiang-ich-assistant"
           OPENCODE_RUNE_APP_NAME: "衢江区非遗馆智能平台"
           OPENCODE_RUNE_APP_NAME_ZH: "衢江区非遗馆智能平台"
@@ -299,6 +273,9 @@ jobs:
         run: |
           set -euo pipefail
           trap 'rc=$?; echo "::error::Build/package step failed at line $LINENO (exit=$rc)"' ERR
+          (cd "$(dirname "$OPENCODE_RUNE_CLI_BIN")" && sha256sum --check opencode.sha256)
+          cargo run --locked -q -p opencode-plugin-spec -- --check
+          node scripts/guardrails/arch-check.mjs
           apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
           if ! cargo build --locked -p opencode-desktop --profile "$PROFILE" 2>&1 | tee "$RUNNER_TEMP/cargo.log"; then
             err_tail=$(grep -E 'error(\[|:)|panicked at' "$RUNNER_TEMP/cargo.log" | head -n 12 | tr '\r\n' ' ' || true)
@@ -331,6 +308,11 @@ jobs:
 
           verify_dir=$(mktemp -d "$RUNNER_TEMP/deb-verify.XXXXXXXX")
           dpkg-deb --extract "$deb_out" "$verify_dir"
+          entry="$verify_dir/usr/share/applications/$OPENCODE_RUNE_BUNDLE_ID"
+          [[ "$(grep '^Exec=' "$entry.desktop")" = "Exec=$OPENCODE_RUNE_EXEC_WRAPPER %u" ]]
+          [[ "$(grep '^Exec=' "$entry-cpu.desktop")" = "Exec=env RUNE_CPU_FIRST=only $OPENCODE_RUNE_EXEC_WRAPPER %u" ]]
+          expected=$(cut -d ' ' -f 1 "$(dirname "$OPENCODE_RUNE_CLI_BIN")/opencode.sha256")
+          printf '%s  %s\n' "$expected" "$verify_dir/usr/share/$OPENCODE_RUNE_PACKAGE_SLUG/opencode-cli" | sha256sum --check -
           echo "=== Desktop binary dynamic check ==="
           desktop_bin=$(find "$verify_dir/usr/bin" -maxdepth 1 -type f | sort | sed -n '1p')
           readelf -d "$desktop_bin" | grep NEEDED || true

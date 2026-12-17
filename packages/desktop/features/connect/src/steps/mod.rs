@@ -28,7 +28,6 @@ use crate::ConnectHost;
 const CODE_DIGIT: TextStyle = TextStyle::new(28.0, 530.0).mono().lh(32.0);
 /// `ConsoleStart` heading (`providers/connect/dialog.tsx:1000`, `opencode#66850`): `text-[15px] font-[530] leading-5 tracking-[-0.13px]`.
 const START_TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
-pub(super) const CONSOLE_URL: &str = "https://opencode.ai/console";
 
 /// Which step the inputs belong to: a new one starts them empty.
 pub fn inputs_id(d: &Dialog) -> String {
@@ -343,27 +342,23 @@ fn copy_link(host: &mut dyn ConnectHost, tx: &mut Tx) {
 }
 
 fn no_models<H: ConnectHost + 'static>(p: &Pal, pending: bool, refreshing: bool) -> El {
-    let open_again = (!pending).then(|| {
-        ui::button(opencode_i18n::t!("provider.connect.console.openAgain"), ButtonVariant::Ghost)
-            .on_press(|s: &mut H, tx: &mut Tx| open_url(s, CONSOLE_URL, tx))
-            .build(&kit(p))
-    });
+    // [QJ-ICH] Only refresh the configured catalog. No upstream Console link.
     let refresh = ui::button(opencode_i18n::t!("provider.connect.console.refresh"), ButtonVariant::Submit)
         .disabled(refreshing)
         .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::Refresh, tx))
         .build(&kit(p))
         .busy(refreshing);
-    build_no_models_layout(p, pending, open_again, refresh)
+    build_no_models_layout(p, pending, refresh)
 }
 
 #[inline(never)]
-fn build_no_models_layout(p: &Pal, pending: bool, open_again: Option<El>, refresh: El) -> El {
+fn build_no_models_layout(p: &Pal, pending: bool, refresh: El) -> El {
     let about = if pending {
         opencode_i18n::t!("provider.connect.console.modelsLoading")
     } else {
         opencode_i18n::t!("provider.connect.console.noModels")
     };
-    let actions = ui::step_actions().children(open_again).child(refresh);
+    let actions = ui::step_actions().child(refresh);
     col()
         .key("connect-no-models")
         .role("status")
@@ -385,7 +380,7 @@ fn build_no_models_layout(p: &Pal, pending: bool, open_again: Option<El>, refres
 }
 
 #[inline(never)]
-fn claude_setup_info(s: &dyn ConnectHost, timed_out: bool) -> (Option<String>, bool, String) {
+fn claude_setup_info(s: &dyn ConnectHost, timed_out: bool) -> (Option<String>, bool) {
     let problem = catalog::integration_of(s, crate::connect_dir(s), dialog::CLAUDE)
         .and_then(|i| i.accounts().first().and_then(|a| a.status.clone()));
     let words = problem
@@ -393,12 +388,11 @@ fn claude_setup_info(s: &dyn ConnectHost, timed_out: bool) -> (Option<String>, b
         .map(|st| st.message.clone())
         .or_else(|| timed_out.then(|| opencode_i18n::t!("provider.connect.claudeAgent.timeout").to_owned()));
     let again = crate::accounts_of(s, dialog::CLAUDE).count > 0;
-    let url = problem.and_then(|st| st.url).unwrap_or_else(|| "https://code.claude.com/docs/en/setup".into());
-    (words, again, url)
+    (words, again)
 }
 
 #[inline(never)]
-fn build_claude_layout(p: &Pal, words: Option<String>, cmd_field: El, install: El, primary: El) -> El {
+fn build_claude_layout(p: &Pal, words: Option<String>, cmd_field: El, primary: El) -> El {
     let mut e = col().key("claude-agent-setup").px(8.0).gap(20.0)
         .child(step_text(p, opencode_i18n::t!("provider.connect.claudeAgent.description").into()));
     if let Some(w) = words {
@@ -408,17 +402,14 @@ fn build_claude_layout(p: &Pal, words: Option<String>, cmd_field: El, install: E
                 .child(text(w).role("alert").font(BODY).color(p.text).wrap().grow(1.0).shrink()),
         );
     }
-    e.child(cmd_field).child(ui::step_actions().child(install).child(primary))
+    e.child(cmd_field).child(ui::step_actions().child(primary))
 }
 
 fn claude<H: ConnectHost + 'static>(s: &H, p: &Pal, checking: bool, can_check: bool, timed_out: bool) -> El {
-    let (words, again, url) = claude_setup_info(s, timed_out);
+    let (words, again) = claude_setup_info(s, timed_out);
     let cmd_field = auth::copy_field::<H>(
         p, "claude-command", None, Some(opencode_i18n::t!("provider.connect.claudeAgent.signIn.command")), None, "claude auth login".into(),
     );
-    let install = ui::button(opencode_i18n::t!("provider.connect.claudeAgent.install"), ButtonVariant::Ghost)
-        .on_press(move |s: &mut H, tx: &mut Tx| open_url(s, &url, tx))
-        .build(&kit(p));
     let primary = if checking {
         auth::wait_button(p, opencode_i18n::t!("provider.connect.claudeAgent.checking")).key("claude-checking")
     } else {
@@ -436,7 +427,7 @@ fn claude<H: ConnectHost + 'static>(s: &H, p: &Pal, checking: bool, can_check: b
             !can_check,
         )
     };
-    build_claude_layout(p, words, cmd_field, install, primary)
+    build_claude_layout(p, words, cmd_field, primary)
 }
 
 fn trigger_claude_check(host: &mut dyn ConnectHost, tx: &mut Tx) {

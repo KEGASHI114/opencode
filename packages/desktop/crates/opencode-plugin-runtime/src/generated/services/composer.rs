@@ -49,6 +49,10 @@ pub const KEY_ATTACH_NOTE: Key = Key::new("AttachNote");
 pub const KEY_UPDATE_ATTACHMENT: Key = Key::new("UpdateAttachment");
 pub const KEY_DETACH_ATTACHMENT: Key = Key::new("DetachAttachment");
 pub const KEY_SEND_ATTACHMENT: Key = Key::new("SendAttachment");
+pub const KEY_SET_AGENT: Key = Key::new("SetAgent");
+pub const KEY_IS_AGENT: Key = Key::new("IsAgent");
+pub const KEY_TRY_SET_MODEL: Key = Key::new("TrySetModel");
+pub const KEY_REFRESH_CATALOGS: Key = Key::new("RefreshCatalogs");
 
 /// Typed host implementation trait for `Composer`.
 pub trait Service: 'static {
@@ -98,6 +102,14 @@ pub trait Service: 'static {
     fn detach_attachment(&self, ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool>;
     /// Sends a single composer attachment immediately using the active delivery mode without clearing the draft.
     fn send_attachment(&self, ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool>;
+    /// Selects a visible agent in the active composer, returning false when unavailable.
+    fn set_agent(&self, ctx: &mut HostCtx<'_>, agent_id: String) -> JsResult<bool>;
+    /// Returns whether the active composer has the specified agent selected.
+    fn is_agent(&self, ctx: &mut HostCtx<'_>, agent_id: String) -> JsResult<bool>;
+    /// Selects a listed model in the active composer, returning false when unavailable.
+    fn try_set_model(&self, ctx: &mut HostCtx<'_>, provider_id: String, model_id: String) -> JsResult<bool>;
+    /// Requests fresh agent and model catalogs for the current local server.
+    fn refresh_catalogs(&self, ctx: &mut HostCtx<'_>) -> JsResult<bool>;
 }
 
 /// Registers all `Composer` methods on `obj` using static keys after checking `half`.
@@ -207,9 +219,29 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
         let p0 = arg_str(ctx, args, 0)?;
         Ok(svc_21.detach_attachment(ctx, p0)?.encode_val(ctx))
     });
+    let svc_22 = Rc::clone(&svc);
     method(ctx, obj, KEY_SEND_ATTACHMENT.as_str(), move |ctx, args| {
         let p0 = arg_str(ctx, args, 0)?;
-        Ok(svc.send_attachment(ctx, p0)?.encode_val(ctx))
+        Ok(svc_22.send_attachment(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_23 = Rc::clone(&svc);
+    method(ctx, obj, KEY_SET_AGENT.as_str(), move |ctx, args| {
+        let p0 = arg_str(ctx, args, 0)?;
+        Ok(svc_23.set_agent(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_24 = Rc::clone(&svc);
+    method(ctx, obj, KEY_IS_AGENT.as_str(), move |ctx, args| {
+        let p0 = arg_str(ctx, args, 0)?;
+        Ok(svc_24.is_agent(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_25 = Rc::clone(&svc);
+    method(ctx, obj, KEY_TRY_SET_MODEL.as_str(), move |ctx, args| {
+        let p0 = arg_str(ctx, args, 0)?;
+        let p1 = arg_str(ctx, args, 1)?;
+        Ok(svc_25.try_set_model(ctx, p0, p1)?.encode_val(ctx))
+    });
+    method(ctx, obj, KEY_REFRESH_CATALOGS.as_str(), move |ctx, _args| {
+        Ok(svc.refresh_catalogs(ctx)?.encode_val(ctx))
     });
     Ok(())
 }

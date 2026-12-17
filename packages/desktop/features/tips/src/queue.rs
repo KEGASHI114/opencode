@@ -24,7 +24,8 @@ pub enum Tip {
     Mobile,
 }
 
-pub const TIPS: [Tip; 3] = [Tip::Browse, Tip::Hex, Tip::Mobile];
+// [QJ-ICH] No promotion or install targets in the managed desktop.
+pub const TIPS: [Tip; 0] = [];
 
 impl Tip {
     pub fn id(self) -> &'static str {
@@ -55,16 +56,6 @@ impl Tip {
         match self {
             Tip::Browse | Tip::Mobile => opencode_i18n::t!("tips.browse.install"),
             Tip::Hex => opencode_i18n::t!("tips.hex.install"),
-        }
-    }
-
-    /// What its button opens.
-    pub fn url(self) -> &'static str {
-        match self {
-            Tip::Browse => "https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg?utm_source=opencode-desktop&utm_campaign=tip-browse",
-            // anoma.ly/hex 404s with a query string; the trailing slash is required.
-            Tip::Hex => "https://anoma.ly/hex/?utm_source=opencode-desktop&utm_campaign=tip-hex",
-            Tip::Mobile => "https://opencode.ai/mobile?utm_source=opencode-desktop&utm_campaign=tip-mobile",
         }
     }
 

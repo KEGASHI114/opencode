@@ -9,7 +9,7 @@ use opencode_ui::palette::{Pal, kit};
 
 use super::{current, input, open_url, provider_id, step_text};
 use crate::machine::{self as conn, Event as Input, State as Conn};
-use crate::ui::{self, BODY, BODY_MED, LABEL};
+use crate::ui::{self, BODY, LABEL};
 use crate::{AuthHost, ConnectHost};
 
 const MONO: TextStyle = TextStyle::new(12.0, 440.0).mono().lh(18.0);
@@ -232,28 +232,10 @@ pub(super) fn key<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     key_step_frame(p, &name, form)
 }
 
-#[inline(never)]
-fn console_link_face(p: &Pal) -> El {
-    row().key("console-open-console").role("link").label_static(opencode_i18n::t!("provider.connect.console.key.console"))
-        .gap(2.0).center_y().radius(4.0).hover_group().focus_inset(p)
-        .child(text(opencode_i18n::t!("provider.connect.console.key.console")).font(BODY_MED).color(p.text).group_color(p.muted))
-        .child(icon(&ic::ARROW_UP_RIGHT, 14.0).color(p.icon_muted))
-}
-
-#[inline(never)]
-fn console_key_frame(p: &Pal, console_link: El, form: El) -> El {
-    let about = row().w_full().gap(4.0).center_y().wrap()
-        .child(text(opencode_i18n::t!("provider.connect.console.serviceKeyDescription")).font(BODY).color(p.muted).wrap())
-        .child(console_link);
-    col().key("connect-console-key").px(8.0).gap(20.0).pb(4.0).child(about).child(form)
-}
-
-/// OpenCode API key step (`ConsoleKeyView` in `packages/app/src/providers/connect/dialog.tsx:1025-1071`,
-/// `opencode#66850`): links to OpenCode Console and offers a ghost button back to account sign-in.
+// [QJ-ICH] The account administrator manages service keys.
 pub(super) fn console_key<H: ConnectHost + 'static>(s: &H, p: &Pal, sign_in: Option<usize>) -> El {
     let c = current(s);
     let submitting = conn::submitting(c);
-    let console_link = console_link_face(p).on_press(|s: &mut H, tx: &mut Tx| { let _ = s.open_external(super::CONSOLE_URL, tx); });
     let sign_in_btn = sign_in.map(|idx| {
         ui::button(opencode_i18n::t!("provider.connect.console.key.signIn"), ButtonVariant::Ghost)
             .disabled(submitting)
@@ -265,7 +247,9 @@ pub(super) fn console_key<H: ConnectHost + 'static>(s: &H, p: &Pal, sign_in: Opt
         s, p, opencode_i18n::t!("provider.connect.console.key.label").into(),
         opencode_i18n::t!("provider.connect.apiKey.placeholder"), entry_error(c, false), submitting, true, true, sign_in_btn,
     );
-    console_key_frame(p, console_link, form)
+    col().key("connect-console-key").px(8.0).gap(20.0).pb(4.0)
+        .child(text(opencode_i18n::t!("provider.connect.console.serviceKeyDescription")).font(BODY).color(p.muted).wrap())
+        .child(form)
 }
 
 /// Replaces every `http(s)://...` URL in a provider sign-in notice with `more`, keeping all text

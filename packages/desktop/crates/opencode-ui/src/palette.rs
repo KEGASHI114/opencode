@@ -555,14 +555,8 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
         avatars: ["orange", "yellow", "cyan", "green", "red", "pink", "blue", "purple", "gray"].map(avatar),
         q: Question {
             layer4: c("background-bg-layer-04"), border_strong: c("border-border-strong"),
-            // Light: `blue-100`, which Desktop's themes don't carry; they get a wash of their blue.
-            selected: if dark {
-                t.alpha(c("blue-500"), 0x26 as f32 / 255.0)
-            } else if themed {
-                t.alpha(c("blue-500"), 0x14 as f32 / 255.0)
-            } else {
-                hex_or("#f5f8ff", Color::WHITE)
-            },
+            // [QJ-ICH] Use the active palette's accent in both modes.
+            selected: t.alpha(bg_accent, if dark { 0.24 } else { 0.09 }),
             neutral: c("background-bg-button-neutral"),
             neutral_ring: pick("alpha-light-20", "alpha-dark-14"),
             neutral_shadow: pick("alpha-dark-40", "alpha-dark-10"),
@@ -775,9 +769,7 @@ fn kit_from(p: &Pal) -> Kit {
     // The kit's controls ring in the app's `border-focus` (`assets/theme.json`), the same as
     // `crate::focus`, in the default theme too.
     k.c.border_focus = p.v2.border_focus;
-    if p.theme == 0 {
-        return k;
-    }
+    // [QJ-ICH] The default museum theme also supplies Kit control colors.
     let c = &mut k.c;
     (c.page, c.bg_base, c.bg_deep, c.layer_01, c.layer_02, c.layer_03, c.layer_04) = (p.bg_deep, p.bg_base, p.bg_deep, p.layer1, p.layer2, p.layer3, p.q.layer4);
     (c.bg_contrast, c.bg_accent, c.bg_button_neutral, c.bg_icon_button_contrast) = (p.contrast, p.bg_accent, p.q.neutral, p.q.submit);

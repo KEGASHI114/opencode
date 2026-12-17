@@ -442,6 +442,10 @@ pub static COMPOSER_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "UpdateAttachment", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }, ParamSpec { name: "patch", ty: "ComposerAttachmentPatch", optional: false }], ret: "boolean" },
         MethodSpec { name: "DetachAttachment", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "boolean" },
         MethodSpec { name: "SendAttachment", yields: false, halves: &[], params: &[ParamSpec { name: "id", ty: "string", optional: false }], ret: "boolean" },
+        MethodSpec { name: "SetAgent", yields: false, halves: &[], params: &[ParamSpec { name: "agentId", ty: "string", optional: false }], ret: "boolean" },
+        MethodSpec { name: "IsAgent", yields: false, halves: &[], params: &[ParamSpec { name: "agentId", ty: "string", optional: false }], ret: "boolean" },
+        MethodSpec { name: "TrySetModel", yields: false, halves: &[], params: &[ParamSpec { name: "providerId", ty: "string", optional: false }, ParamSpec { name: "modelId", ty: "string", optional: false }], ret: "boolean" },
+        MethodSpec { name: "RefreshCatalogs", yields: false, halves: &[], params: &[], ret: "boolean" },
     ],
     signals: &[SignalSpec { name: "PickerChanged", halves: &[] }, SignalSpec { name: "TextChanged", halves: &[] }, SignalSpec { name: "FocusChanged", halves: &[] }],
 };

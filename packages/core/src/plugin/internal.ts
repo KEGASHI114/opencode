@@ -302,7 +302,24 @@ const post = [
 
 // Repository config must not switch off policy enforcement or the Console connection that delivers
 // organization statements, so plugin remove operations skip these IDs.
-export const guarded: ReadonlySet<string> = new Set([OpencodePlugin.id, ConfigPolicyPlugin.Plugin.id, QjIchAuditPlugin.Plugin.id]) // [QJ-ICH]
+// [QJ-ICH] Evaluate the location's actual managed policy again on each reload.
+const required = [OpencodePlugin.id, ConfigPolicyPlugin.Plugin.id, QjIchAuditPlugin.Plugin.id]
+const base = new Set<string>(required)
+const managed = new Set<string>([
+  ...required,
+  ConfigAgentPlugin.Plugin.id,
+  ConfigProviderPlugin.Plugin.id,
+  ConfigSkillPlugin.Plugin.id,
+  ConfigMcpPlugin.Plugin.id,
+  ConfigInstructionPlugin.Plugin.id,
+  ConfigSkillPlugin.CompatibilityPlugin.id,
+])
+export function guarded(config: Config.Interface): ReadonlySet<string> {
+  return process.env.OPENCODE_SYSTEM_CONFIG_DIR || process.env.QJ_ICH_AUDIT_ENABLED === "1" ||
+    config.managed?.().policies.some((rule) => rule.action === "plugin.use" && rule.resource === "*" && rule.effect === "deny")
+    ? managed
+    : base
+}
 
 export const list = Effect.fn("PluginInternal.list")(function* () {
   // Capture only services; activation supplies the child Scope and batching context.

@@ -16,6 +16,8 @@ use serde_json::Value;
 pub(super) struct Info {
     #[serde(default)]
     pub(super) id: Option<String>,
+    #[serde(default, rename = "qjProfile")] // [QJ-ICH]
+    pub(super) profile: Option<String>,
     #[serde(default)]
     pub(super) version: Option<String>,
     pub(super) url: String,
@@ -106,7 +108,11 @@ pub(super) const ERR_INCOMPATIBLE_PROTOCOL: &str =
 pub(super) const ERR_START_FAILED: &str = "Background service failed to start";
 
 /// decide() (`packages/client/src/service-probe.ts:22-32`).
-pub(super) fn decide(service: &LocalService, required_version: Option<&str>) -> Decision {
+pub(super) fn decide(service: &LocalService, required_version: Option<&str>, profile: Option<&str>) -> Decision {
+    // [QJ-ICH] Never hand terminal processes across managed environments.
+    if service.info.profile.as_deref() != profile {
+        return Decision::Replace { pty: PtyMode::Clear };
+    }
     if !matches_version(service.version.as_deref(), required_version) {
         let pty = if service.state == ServiceState::Ready { PtyMode::Handoff } else { PtyMode::Clear };
         return Decision::Replace { pty };
@@ -151,7 +157,7 @@ pub(super) fn registration_matches(
     required_version: &str,
 ) -> bool {
     let Some(info) = read_info(file) else { return false };
-    if !matches_version(info.version.as_deref(), Some(required_version)) {
+    if info.profile.is_some() || !matches_version(info.version.as_deref(), Some(required_version)) {
         return false;
     }
     if auth_header(info.password.as_deref()).as_deref() != auth {

@@ -7,14 +7,11 @@ on:
     paths:
       - "packages/qj-ich/**"
       - "services/qj-ich-hub/**"
-      - "packages/cli/src/server-process.ts"
-      - "packages/server/src/**"
+      - "packages/cli/**"
+      - "packages/server/**"
       - "packages/core/**"
-      - "packages/desktop/plugins/qj-ich/**"
-      - "packages/desktop/apps/desktop/scripts/package-linux.sh"
-      - "packages/desktop/apps/desktop/build.rs"
-      - "packages/desktop/apps/desktop/src/shell/appearance/language.rs"
-      - "packages/desktop/features/updater/src/config_os.rs"
+      - "packages/desktop/**"
+      - ".github/workflows/qj-ich-*"
       - ".github/workflows/check-qj-ich.yml"
       - ".github/workflows/build-kylin-arm64.yml"
   pull_request:
@@ -44,34 +41,28 @@ jobs:
         shell: bash
         env:
           INTERNAL_DENY_REGEX: ${{ secrets.INTERNAL_DENY_REGEX }}
+        run: python3 .github/workflows/qj-ich-privacy.py
+
+  client-38:
+    name: Kylin Python 3.8 client and offline layout
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+      - name: Exercise all client modes and MCP servers
+        shell: bash
         run: |
           set -euo pipefail
-          failed=0
-
-          bad_files=$(git ls-files | grep -E '\.(pem|key|p12|pfx|jks|docx|doc|xlsx|xls|pptx|sqlite|sqlite3|db|db-wal|db-shm|basalt)$|(^|/)(ich-private/|api_key\.txt$|\.panel_token$|\.deny-regex$|hub\.db$|catalog\.db$)|(^|/)(panel|services/qj-ich-hub)/(keys|usage)\.json$' || true)
-          if [ -n "$bad_files" ]; then
-            echo "::error::Forbidden private/document/key files are tracked in git:"
-            printf '%s\n' "$bad_files"
-            failed=1
-          fi
-
-          secret_hits=$(git grep -n -I -E 'sk-basalt-[A-Za-z0-9_-]{8,}|sk-llm-[A-Za-z0-9_-]{8,}|-----BEGIN (RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----' | cut -d: -f1,2 || true)
-          if [ -n "$secret_hits" ]; then
-            echo "::error::Potential secret or private key material found at:"
-            printf '%s\n' "$secret_hits"
-            failed=1
-          fi
-
-          if [ -n "${INTERNAL_DENY_REGEX:-}" ]; then
-            deny_hits=$(git grep -n -I -i -E -- "$INTERNAL_DENY_REGEX" | cut -d: -f1,2 || true)
-            if [ -n "$deny_hits" ]; then
-              echo "::error::Internal deny-pattern matched at (content redacted):"
-              printf '%s\n' "$deny_hits"
-              failed=1
-            fi
-          fi
-
-          exit "$failed"
+          python -m pip install -r packages/qj-ich/mcp/docx-tools/requirements.txt 'pytest<8.4'
+          find packages/qj-ich -name '*.py' -print0 | xargs -0 python -m py_compile
+          python -m pytest packages/qj-ich/tests -q
+          python .github/workflows/qj-ich-smoke.py
+          python packages/qj-ich/evals/run_eval.py --mode grader
 
   python-tests:
     name: Python tests (packages/qj-ich)
@@ -82,6 +73,10 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Install Python test dependencies
         shell: bash
@@ -120,7 +115,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, tomllib
+          import json, re, tomllib
           from pathlib import Path
           p = Path("packages/desktop/plugins/qj-ich")
           m = tomllib.loads((p / "plugin.toml").read_text(encoding="utf-8"))
@@ -128,10 +123,33 @@ jobs:
           en = json.loads((p / "locales" / "en.json").read_text(encoding="utf-8"))
           zh = json.loads((p / "locales" / "zh.json").read_text(encoding="utf-8"))
           assert set(en.keys()) == set(zh.keys()), f"locale key mismatch: {set(en)^set(zh)}"
+          slots = lambda text: sorted(re.findall(r"\{\{?[^{}]+\}\}?", text))
+          assert all(slots(en[key]) == slots(zh[key]) for key in en)
+          root = p.parents[1]
+          for name in ("theme.json", "themes.json"):
+              assert json.loads((root / "apps/desktop/assets" / name).read_text(encoding="utf-8"))
+          for sub in ("official", "rune"):
+              for language in ("zh", "en"):
+                  assert json.loads((root / "crates/opencode-i18n/locales" / sub / f"{language}.json").read_text(encoding="utf-8"))
           print(f"OK: plugin.toml & {len(zh)} locale keys")
           PY
           node --check packages/desktop/plugins/qj-ich/init.js
+          node .github/workflows/qj-ich-workbench.mjs
+          node --check packages/desktop/plugins/updater/init.js
+          node --check packages/desktop/plugins/updater/whatsnew.js
           bash -n packages/desktop/apps/desktop/scripts/package-linux.sh
+
+      - name: Desktop guardrails without Cargo
+        working-directory: packages/desktop
+        shell: bash
+        env:
+          OPENCODE_GUARDRAILS_NO_CARGO: "1"
+        run: |
+          set -euo pipefail
+          for check in scripts/guardrails/*.mjs; do
+            case "$check" in */run.mjs|*/arch-check.mjs) continue ;; esac
+            node "$check"
+          done
 
   typecheck-and-schema:
     name: TypeScript typecheck & OpenCode schema check

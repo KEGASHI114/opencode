@@ -3,6 +3,7 @@ export * as Agent from "./agent.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Array, Context, Effect, Layer, Types } from "effect"
 import { Agent } from "@opencode/schema/agent"
+import { Config } from "./config.js"
 import { Bus } from "./bus.js"
 import { State } from "./state.js"
 
@@ -50,8 +51,12 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
+    // [QJ-ICH] Old sessions and explicit API selections use the same default
+    // as the picker. Internal hidden agents remain directly addressable.
+    const config = yield* Config.Service
+    const hidden = (id: string) => config.managed?.().hidden.has(id)
     const selectable = (agent: Info | undefined) =>
-      agent && agent.mode !== "subagent" && !agent.hidden ? agent : undefined
+      agent && agent.mode !== "subagent" && !agent.hidden && !hidden(agent.id) ? agent : undefined
     const selectedDefault = (data: Data) => {
       const configured = data.default ? selectable(data.agents.get(data.default)) : undefined
       if (configured) return configured
@@ -97,11 +102,11 @@ const layer = Layer.effect(
         return state.get().agents.get(id)
       }),
       resolve: Effect.fnUntraced(function* (id) {
-        if (id !== undefined) return state.get().agents.get(ID.make(id))
+        if (id !== undefined && !hidden(id)) return state.get().agents.get(ID.make(id))
         return selectedDefault(state.get())
       }),
       select: Effect.fn("Agent.select")(function* (id) {
-        if (id !== undefined) return { id, info: state.get().agents.get(id) }
+        if (id !== undefined && !hidden(id)) return { id, info: state.get().agents.get(id) }
         const info = selectedDefault(state.get())
         return { id: info?.id ?? defaultID, info }
       }),
@@ -112,4 +117,4 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [Bus.node] })
+export const node = makeLocationNode({ service: Service, layer, deps: [Bus.node, Config.node] })

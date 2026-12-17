@@ -88,7 +88,8 @@ export const Plugin = define({
                 providerID: item.model.providerID,
                 ...(item.model.variant === undefined ? {} : { variant: item.model.variant }),
               }
-            if (item.request !== undefined) {
+            // [QJ-ICH] Agent files must not add a second set of request headers to a locked gateway.
+            if (item.request !== undefined && !config.managed?.().providers) {
               Object.assign(agent.request.headers, item.request.headers ?? {})
               Object.assign(agent.request.body, item.request.body ?? {})
             }

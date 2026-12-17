@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.21: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.22: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -10581,6 +10581,26 @@ interface ComposerService {
      * @since 1.15
      */
     SendAttachment(id: string): boolean;
+    /**
+     * Selects a visible agent in the active composer, returning false when unavailable.
+     * @since 1.22
+     */
+    SetAgent(agentId: string): boolean;
+    /**
+     * Returns whether the active composer has the specified agent selected.
+     * @since 1.22
+     */
+    IsAgent(agentId: string): boolean;
+    /**
+     * Selects a listed model in the active composer, returning false when unavailable.
+     * @since 1.22
+     */
+    TrySetModel(providerId: string, modelId: string): boolean;
+    /**
+     * Requests fresh agent and model catalogs for the current local server.
+     * @since 1.22
+     */
+    RefreshCatalogs(): boolean;
 }
 
 /** Office documents laid out and drawn by the host, each on a thread of its own. The window half only: `ctx.GetService("Office")`. */

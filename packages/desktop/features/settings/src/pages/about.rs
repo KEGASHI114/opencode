@@ -1,10 +1,6 @@
 #![allow(dead_code, unused_imports)] // [QJ-ICH] Upstream OpenCode/Anomaly wordmark assets replaced by ICH emblem.
 
-//! Settings › About (`settings/about/about.tsx`): the version (pressing it copies it), the
-//! licence, the wordmark, the credits with the count of other contributors, where it was first
-//! published and illustrated, the site, the trademark, the typefaces, the third-party notices,
-//! the tagline, the MIT and globe marks and the copyright over Anomaly's brush mark, centred in
-//! a 560 pt column.
+//! [QJ-ICH] Local platform information, version and third-party licenses.
 
 pub mod notices;
 
@@ -21,16 +17,8 @@ use crate::host::SettingsHost;
 /// `.settings-about-content`: 13 on 20 at 440, -0.04 tracking.
 const BODY: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
-/// `FALLBACK_OTHER_CONTRIBUTORS`, until GitHub answers.
+/// Kept for the shared settings view model.
 pub const FALLBACK_OTHERS: u32 = 935;
-
-/// The 16 credited writers on Settings › About (hosts subtract `WRITERS_COUNT` from total contributors).
-pub const WRITERS_COUNT: u32 = WRITERS.len() as u32;
-
-const WRITERS: [&str; 16] = [
-    "thdxr", "adamdotdev", "rekram1-node", "kitlangton", "iamdavidhill", "jayair", "fwang", "brendonovich", "nexxeln", "hona", "kommander", "jlongster", "vimtor", "r44vcorp", "simonklee", "arvsrn",
-];
-const ILLUSTRATORS: [&str; 4] = ["usrnk1", "ludvigrask_", "arvsrn", "iamdavidhill"];
 
 static LEGAL: Icon = Icon { name: "about-legal", view: 91.0, body: include_str!("../../assets/legal.svg.body") };
 #[cfg(not(target_arch = "wasm32"))]
@@ -41,31 +29,8 @@ fn copy_version(host: &mut dyn SettingsHost, value: &str, tx: &mut Tx) {
     host.mark_copied("settings-about-version", tx);
 }
 
-fn profile(name: &str) -> String {
-    match name {
-        "r44vcorp" => "https://github.com/R44VC0RP".to_owned(),
-        "ludvigrask_" => "https://x.com/ludvigrask_".to_owned(),
-        _ => format!("https://github.com/{name}"),
-    }
-}
-
 fn open_notices(host: &mut dyn SettingsHost, tx: &mut Tx) {
     notices::open(host, tx);
-}
-
-fn credit_line<H: SettingsHost + 'static>(p: &Pal, key: &str, words: String, entries: &[(String, String)]) -> El {
-    let hover = LinkPaint::new().color(p.text).underline(p.text);
-    let mut el = text(words.clone()).key(key.to_owned()).font(BODY).color(p.faint).wrap().align(rune::Align::Center);
-    let mut cursor = 0usize;
-    for (label, url) in entries {
-        if let Some(rel) = words[cursor..].find(label.as_str()) {
-            let start = cursor + rel;
-            let end = start + label.len();
-            el = el.link(Link::new(start..end, url.clone()).role("link").label(label.clone()).hover(hover));
-            cursor = end;
-        }
-    }
-    el.on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx))
 }
 
 pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
@@ -96,7 +61,6 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .child(text(label).font(BODY).color(p.muted).group_color(p.text));
     let link_hover = LinkPaint::new().color(p.text).underline(p.text);
     // [QJ-ICH] Omit upstream website link on Settings › About.
-    let site = el();
     let notices_words = t!("settings.about.notices.title");
     let notices = text(notices_words)
         .key("settings-about-notices")
@@ -104,12 +68,11 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .color(p.muted)
         .link(Link::new(0..notices_words.len(), "notices").role("button").label(notices_words).hover(link_hover))
         .on_link(|s: &mut H, _: &str, tx: &mut Tx| open_notices(s, tx));
-    build_about_page::<H>(s, p, info.other_contributors, version_button, site, notices)
+    build_about_page::<H>(s, p, version_button, notices)
 }
 
-fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, version_button: El, site: El, notices: El) -> El {
+fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, version_button: El, notices: El) -> El {
     // [QJ-ICH] Dignified museum About page; keeps MIT third-party notices accessible via `notices`.
-    let _ = (others, site);
     let line = |key: &str, words: &str, faint: bool| {
         text(words.to_owned())
             .key(key.to_owned())
@@ -175,9 +138,9 @@ fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, vers
                 .w_full()
                 .items_center()
                 .gap(12.0)
-                .child(line("description", "衢江区非物质文化遗产馆内部智能办公与档案辅助平台", false))
-                .child(line("scope", "用于活动记录与方案整理、宣传文案撰稿、非遗名录检索及文档质检校对。", true))
-                .child(line("license", "基于开源项目（MIT 许可证）定制构建，仅限馆内授权使用。", true))
+                .child(line("description", t!("settings.about.description"), false))
+                .child(line("scope", t!("settings.about.tagline"), true))
+                .child(line("license", t!("settings.about.license"), true))
                 .child(notices),
         )
         .child(
@@ -186,7 +149,7 @@ fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, vers
                 .w_full()
                 .mt(8.0)
                 .items_center()
-                .child(line("copyright", "© 衢江区非物质文化遗产馆", true)),
+                .child(line("copyright", t!("settings.about.copyright"), true)),
         );
     col().key("settings-about").w_full().px(24.0).items_center().child(content)
 }

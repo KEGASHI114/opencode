@@ -26,6 +26,7 @@ import { Connection } from "@opencode/schema/connection"
 import { WellKnown } from "./wellknown.js"
 import { AppProcess } from "@opencode/util/process"
 import { ChildProcess } from "effect/process"
+import { QjIch } from "./config/qj-ich.js"
 import { ConfigHost } from "#config-host"
 
 const decodeOptions = { errors: "all", onExcessProperty: "ignore" } as const
@@ -49,6 +50,8 @@ export function parseInline(text: string): Option.Option<Document> {
 export type IntegrationResult = ConfigIntegration.IntegrationResult
 
 export interface Interface {
+  // [QJ-ICH] This snapshot contains only system policy and approved model sources.
+  readonly managed?: () => QjIch.Managed
   /** Returns location config documents and discovery sources from lowest to highest priority. */
   readonly entries: () => Effect.Effect<Entry[]>
   /** Compatibility roots consumed by internal compatibility plugins. */
@@ -195,6 +198,7 @@ export const layer = (options?: Options) =>
         })
       })
 
+      const fingerprints = new WeakMap<Document, string>()
       const loadFile = Effect.fnUntraced(function* (filepath: string, references: Set<string>) {
         const text = yield* fs.readFileStringSafe(filepath)
         if (text === undefined) return
@@ -202,7 +206,9 @@ export const layer = (options?: Options) =>
         const substituted = yield* ConfigVariable.substitute({ type: "path", path: filepath, text, references })
         const info = yield* parseInfo(substituted, filepath)
         if (!info) return
-        return new Document({ type: "document", path: AbsolutePath.make(filepath), info })
+        const document = new Document({ type: "document", path: AbsolutePath.make(filepath), info })
+        fingerprints.set(document, QjIch.digest(text))
+        return document
       })
 
       const loadWellknownEntry = Effect.fnUntraced(function* (entry: WellKnown.Entry, references: Set<string>) {
@@ -400,15 +406,62 @@ export const layer = (options?: Options) =>
           Effect.map((entries) => entries.flat()),
         )
         const lockdown = ManagedPolicy.statements(managedPolicies)
+        // [QJ-ICH] Decide provenance before merging. A project, explicit file,
+        // overlay, remote integration or inline config cannot supply a gateway.
+        const locked = ManagedPolicy.decision(lockdown, "provider.use", "*") === "deny"
+        const system = managedSettings.flatMap((entry) => entry.type === "document" ? [entry.info] : [])
+        const split = !system.some((info) => info.providers)
+        const global = globalSupplementary.find((entry): entry is Document =>
+          entry.type === "document" && entry.path === path.join(globalService.config, "opencode.json"),
+        )
+        const synced = split && global?.info.providers && (locked || process.env.OPENCODE_SYSTEM_CONFIG_DIR)
+          ? yield* Effect.promise(QjIch.bootstrap)
+          : undefined
+        const cache = synced && global?.path && synced.meta.opencode_config_sha256 === fingerprints.get(global)
+          ? yield* loadFile(QjIch.cache(global.path), references).pipe(Effect.orElseSucceed(() => undefined))
+          : undefined
+        const hub = synced && cache && synced.meta.cache_sha256 === fingerprints.get(cache) &&
+          isDeepStrictEqual(cache.info.providers, global?.info.providers)
+          ? { owner: synced.owner, digest: synced.digest }
+          : undefined
+        const approved = (info: Info) => Object.fromEntries(
+          Object.entries(info.providers ?? {}).filter(([id]) =>
+            ManagedPolicy.decision(lockdown, "provider.use", id) === "allow",
+          ),
+        )
+        const providers = locked
+          ? Object.fromEntries((hub && cache ? [cache.info] : system).flatMap((info) => Object.entries(approved(info))))
+          : undefined
+        const policy: QjIch.Managed = {
+          policies: lockdown,
+          providers,
+          hub,
+          hidden: new Set(["build", "plan"].filter((id) =>
+            lockdown.length && system.findLast((info) => info.agents?.[id]?.hidden !== undefined)?.agents?.[id]?.hidden,
+          )),
+        }
+        const restrict = (entries: readonly Entry[]) => entries.map((entry) => {
+          if (!locked || entry.type !== "document") return entry
+          const source = hub && entry === global ? cache?.info : undefined
+          return new Document({
+            ...entry,
+            info: new Info({
+              ...entry.info,
+              providers: source ? approved(source) : undefined,
+              model: source?.model,
+              default_agent: source?.default_agent,
+            }),
+          })
+        })
         const integrated = yield* Effect.forEach(integrations.values(), (document) =>
           supplies(lockdown, document.integrationID, document.connection).pipe(
-            Effect.map((allowed) => ConfigIntegration.result(document, allowed)),
+            Effect.map((allowed) => ConfigIntegration.result(document, allowed && !locked)),
           ),
         )
         const wellknownDocuments = yield* Effect.forEach(yield* loadWellknown(references).pipe(Effect.orDie), (entry) =>
           supplies(lockdown, entry.integrationID).pipe(
             Effect.map((allowed) =>
-              allowed
+              allowed && !locked
                 ? entry.documents
                 : entry.documents.map(
                     (document) =>
@@ -424,12 +477,9 @@ export const layer = (options?: Options) =>
           ...managedPolicies,
           ...integrated.map((result) => result.document),
           ...wellknownDocuments.flat(),
-          ...globalSupplementary,
-          ...explicit,
-          ...direct,
-          ...projectSupplementary,
+          ...restrict([...globalSupplementary, ...explicit, ...direct, ...projectSupplementary]),
         ]
-        const above = [...content, ...managedSettings]
+        const above = [...restrict(content), ...managedSettings]
         // Config can't read the Flag service, which reads Config, so it resolves project_overlay from everything but
         // the overlay itself.
         const overlay = FlagResolve.resolve({ entries: [...below, ...above], channel: app.channel, overrides })
@@ -438,10 +488,11 @@ export const layer = (options?: Options) =>
           : undefined
         const effective = overlay ? { ...sources, project: [...sources.project, overlay] } : sources
         return {
+          policy,
           integrationResults: new Map(integrated.map((result) => [result.document.integrationID, result])),
           configs: [
             ...below,
-            ...(overlay?.present ? yield* loadDirectory(overlay.path, references).pipe(Effect.orDie) : []),
+            ...(overlay?.present ? restrict(yield* loadDirectory(overlay.path, references).pipe(Effect.orDie)) : []),
             ...above,
           ],
           sources: effective,
@@ -450,7 +501,7 @@ export const layer = (options?: Options) =>
       })
 
       const initial = yield* ConfigDiscovery.discover(options)
-      let { configs, isInput, sources, integrationResults } = yield* load(initial)
+      let { configs, isInput, sources, integrationResults, policy } = yield* load(initial)
       const updates = yield* PubSub.unbounded<Watcher.Update>()
       const reloads = yield* PubSub.sliding<void>(1)
       // Readiness rescans recover writes made before a watch attached.
@@ -492,7 +543,8 @@ export const layer = (options?: Options) =>
         const compatibilityChanged =
           !isDeepStrictEqual(sources.claude, next.sources.claude) ||
           !isDeepStrictEqual(sources.agents, next.sources.agents)
-        if (isDeepStrictEqual(configs, next.configs) && !compatibilityChanged) return
+        if (isDeepStrictEqual(configs, next.configs) && isDeepStrictEqual(policy, next.policy) && !compatibilityChanged) return
+        policy = next.policy
         sources = next.sources
         configs = next.configs
         yield* bus.publish(Event.Updated, {})
@@ -576,6 +628,7 @@ export const layer = (options?: Options) =>
       )
 
       return Service.of({
+        managed: () => policy,
         entries: Effect.fnUntraced(function* () {
           return configs
         }),

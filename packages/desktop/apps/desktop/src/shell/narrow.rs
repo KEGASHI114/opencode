@@ -257,6 +257,11 @@ impl NarrowHost for App {
         }
     }
 
+    // [QJ-ICH] Match the wide Home help destination.
+    fn open_about(&mut self, tx: &mut Tx) {
+        self.open_settings_page(crate::settings::pages::Page::About, tx);
+    }
+
     fn open_settings(&mut self) {
         App::open_settings(self);
     }

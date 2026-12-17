@@ -61,7 +61,10 @@ pub(crate) fn brand_emblem(size: f32) -> El {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn brand_emblem(size: f32) -> El {
-    el().size(size, size)
+    // [QJ-ICH] The browser bundle does not embed the native PNG decoder.
+    el().role("img").label(PLATFORM_NAME).size(size, size).center()
+        .radius(size / 2.0).fill(hex("#8d1414", Color::BLACK))
+        .child(text("遗").font(TextStyle::new(size * 0.6, 650.0).lh(size)).color(Color::WHITE))
 }
 
 /// Frames the emblem inside a refined double-ring seal medallion (outer antique bronze, inner cinnabar).

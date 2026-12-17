@@ -544,6 +544,11 @@ impl PickerReads {
         result
     }
 
+    // [QJ-ICH] A server-default projection cannot invalidate a different folder's saved choice.
+    pub fn projected(&self, list: PickerList, dir: &str) -> bool {
+        self.catalog(list).is_exact_loaded_and_projected(dir)
+    }
+
     fn catalog(&self, list: PickerList) -> &LocationCatalog { &self.catalogs[list.idx()] }
     fn catalog_mut(&mut self, list: PickerList) -> &mut LocationCatalog {
         self.rev = self.rev.wrapping_add(1);

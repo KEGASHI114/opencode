@@ -7,7 +7,8 @@ import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { OPENCODE_VERSION } from "../version"
 
-const infoJson = Schema.fromJsonString(Service.Info)
+// [QJ-ICH] Registration-only metadata. Older clients ignore this optional field.
+const infoJson = Schema.fromJsonString(Schema.Struct({ ...Service.Info.fields, qjProfile: Schema.optional(Schema.String) }))
 const encodeInfo = Schema.encodeEffect(infoJson)
 const decodeInfo = Schema.decodeUnknownEffect(infoJson)
 
@@ -27,6 +28,7 @@ export const register = Effect.fnUntraced(function* (options: {
     version: OPENCODE_VERSION,
     url: HttpServer.formatAddress(options.address),
     pid: process.pid,
+    qjProfile: process.env.QJ_ICH_SERVICE_PROFILE,
     password: options.password,
   }
   const encoded = yield* encodeInfo(info)

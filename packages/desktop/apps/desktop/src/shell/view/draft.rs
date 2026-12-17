@@ -112,9 +112,13 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         .w_full()
         .child(super::brand::top_cinnabar_rule(p))
         .children(super::brand::corner_ornaments(p, width == 0.0 || width >= 760.0))
-        .child(row().key("header").h(48.0).pl(14.0).center_y().window_drag().child(collapsed_slot(s)))
-        .child(above)
-        .child(col().key("draft-column").w_full().px(24.0).center().child(content))
-        .child(el().key("below").grow(0.84));
-    root
+        .child(row().key("header").h(48.0).pl(14.0).center_y().window_drag().child(collapsed_slot(s)));
+    // [QJ-ICH] Keep the titlebar fixed and let the full stack scroll on compact screens.
+    let column = col().key("draft-column").w_full().px(24.0).center().child(content);
+    if compact_hero || s.narrow() {
+        let viewport = col().w_full().grow(1.0).min_h(0.0);
+        let stack = col().w_full().pb(24.0).child(above).child(column);
+        return root.child(session_view::scroller::scroller("draft-scroll").build::<App>(p, viewport, stack));
+    }
+    root.child(above).child(column).child(el().key("below").grow(0.84))
 }

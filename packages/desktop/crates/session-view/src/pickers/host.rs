@@ -57,6 +57,14 @@ pub trait PickerHost: ComposerHost {
     fn picker_changed(&mut self, _scope: &str) {}
     /// Whether switching agents is enabled by host settings (`general.showCustomAgents`).
     fn picker_agent_enabled(&self) -> bool { true }
+
+    // [QJ-ICH] Keep the original choice while changing directories or viewing a child session.
+    fn picker_agents_ready(&self) -> bool { self.picker_subagent().is_none() }
+
+    fn picker_agent<'a>(&'a self, agent: &'a str) -> &'a str {
+        if !self.picker_agents_ready() { return agent; }
+        self.pickers().effective_agent(agent, self.picker_agent_enabled())
+    }
     /// Whether the toolbar shows the agent's picker (`packages/app/src/composer/model.ts`
     /// `agentOptions`, `packages/app/src/composer/editor/editor.tsx`): shown whenever agent
     /// switching is enabled and selectable agents are present (including `Build`), on a subagent
@@ -118,7 +126,7 @@ pub trait PickerHost: ComposerHost {
     fn durable(&self) -> Selection {
         let pk = self.pickers();
         let info = self.picker_running();
-        let agent = pk.effective_agent(info.as_ref().map_or("", |i| i.agent.as_str()), self.picker_agent_enabled()).to_owned();
+        let agent = self.picker_agent(info.as_ref().map_or("", |i| i.agent.as_str())).to_owned();
         if let Some(model) = info.map(|i| i.model).filter(|m| !m.id.is_empty()) {
             return Selection { model, agent, effort: Effort::Chosen };
         }
@@ -135,7 +143,11 @@ pub trait PickerHost: ComposerHost {
 
     fn selection(&self) -> Selection {
         match self.pickers().selections.get(&self.picker_scope()) {
-            Some(pick) => self.with_inherited(pick.clone()),
+            Some(pick) => {
+                let mut choice = pick.clone();
+                self.picker_agent(&pick.agent).clone_into(&mut choice.agent);
+                self.with_inherited(choice)
+            }
             None => self.durable(),
         }
     }
@@ -198,7 +210,7 @@ pub trait PickerHost: ComposerHost {
                 || models::model_items(pk, &selection.model.key()),
             ),
             Kind::Agent => PickerItems::from_vec(
-                pk.catalog.agents.iter().map(|a| Item::new(a.clone(), capitalize(a))).collect(),
+                pk.catalog.agents.iter().filter(|a| !a.trim().is_empty()).map(|a| Item::new(a.clone(), capitalize(a))).collect(),
             ),
             Kind::Effort => {
                 let variants = pk.catalog.models.iter().find(|m| m.id() == selection.model.id && m.provider() == selection.model.provider);

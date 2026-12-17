@@ -20,6 +20,7 @@ import { SessionSchema } from "./session/schema.js"
 import { SessionStore } from "./session/store.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PermissionSaved } from "./permission/saved.js"
+import { QjIchAuditPlugin } from "./plugin/qj-ich-audit.js"
 import { PluginHooks } from "./plugin/hooks.js"
 
 export * as Policy from "./permission/policy.js"
@@ -296,13 +297,16 @@ const layer = Layer.effect(
     const blocked = (
       input: AssertInput,
       result: { readonly policy: PermissionPolicy.Policy; readonly message?: string },
-    ) =>
-      new BlockedError({
+    ) => {
+      // [QJ-ICH] Audit the final decision once, including early policy/agent denies.
+      QjIchAuditPlugin.denied(input)
+      return new BlockedError({
         rules: PermissionPolicy.relevant(result.policy, input.action),
         permission: input.action,
         resources: input.resources,
         reason: result.message,
       })
+    }
 
     function request(
       input: AssertInput,
@@ -344,6 +348,7 @@ const layer = Layer.effect(
       if (closed) return { id: input.id ?? ID.create(), effect: "deny" as const }
       const result = yield* evaluateInput(input)
       const value = request(input, result)
+      if (result.effect === "deny") QjIchAuditPlugin.denied(input)
       if (result.effect === "ask") yield* create(value, input.agent)
       return { id: value.id, effect: result.effect }
     })
@@ -401,6 +406,7 @@ const layer = Layer.effect(
           })
 
           if (input.reply === "reject") {
+            QjIchAuditPlugin.denied({ ...existing.request, agent: existing.agent })
             yield* Deferred.fail(
               existing.deferred,
               input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
@@ -414,6 +420,7 @@ const layer = Layer.effect(
                 requestID: item.request.id,
                 reply: "reject",
               })
+              QjIchAuditPlugin.denied({ ...item.request, agent: item.agent })
               // Feedback applies to the whole batch, so parallel asks don't end the step.
               yield* Deferred.fail(
                 item.deferred,

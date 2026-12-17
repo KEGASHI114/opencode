@@ -56,6 +56,10 @@ if [ -n "${OPENCODE_RUNE_PACKAGE_SLUG:-}" ]; then
   compat_relaunch_link=
 fi
 
+# [QJ-ICH] The managed launcher sets the same environment for both desktop entries.
+launcher=${OPENCODE_RUNE_EXEC_WRAPPER:-/usr/bin/$slug}
+[[ $launcher =~ ^/[a-zA-Z0-9_./+-]+$ ]] || { echo "Invalid desktop launcher path" >&2; exit 1; }
+
 machine=$(uname -m)
 case $machine in
   x86_64) arch=x64 deb_arch=amd64 runtime_asset_id=326011592 runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
@@ -191,7 +195,7 @@ cat > "$root/usr/$desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=$app_name
-Exec=/usr/bin/$slug %u
+Exec=$launcher %u
 Icon=$slug
 StartupWMClass=$wm_class
 Categories=Office;Utility;
@@ -217,7 +221,7 @@ if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable && -z ${OPENCODE_RUNE_PACKAGE_SLUG:
 [Desktop Entry]
 Type=Application
 Name=$app_name
-Exec=/usr/bin/$slug %u
+Exec=$launcher %u
 Icon=$slug
 Categories=Development;
 Terminal=false
@@ -322,9 +326,9 @@ if [[ $OPENCODE_RUNE_BUILD_CHANNEL == dev && ${OPENCODE_RUNE_APPIMAGE_ZSYNC:-0} 
 fi
 mkdir "$work/AppDir"
 cp -al "$root/usr" "$work/AppDir/"
-# Break the hardlink from $root/usr/$desktop so AppImage keeps a relative Exec while .deb/.rpm keep /usr/bin/$slug.
+# [QJ-ICH] AppImage keeps a relative Exec while installed packages keep the launcher.
 rm -f "$work/AppDir/usr/$desktop"
-sed "s|^Exec=/usr/bin/$slug |Exec=$slug |" "$root/usr/$desktop" > "$work/AppDir/usr/$desktop"
+sed "s|^Exec=$launcher |Exec=$slug |" "$root/usr/$desktop" > "$work/AppDir/usr/$desktop"
 chmod 0644 "$work/AppDir/usr/$desktop"
 ln -s "usr/bin/$slug" "$work/AppDir/AppRun"
 ln -s "usr/$icon" "$work/AppDir/$slug.png"
@@ -510,7 +514,7 @@ if [ "${OPENCODE_RUNE_ADD_CPU_DESKTOP:-0}" = "1" ]; then
 Type=Application
 Name=$app_name (CPU)
 Name[zh_CN]=${OPENCODE_RUNE_APP_NAME_ZH:-$app_name}（兼容渲染模式）
-Exec=env RUNE_CPU_FIRST=only /usr/bin/$slug %u
+Exec=env RUNE_CPU_FIRST=only $launcher %u
 Icon=$slug
 StartupWMClass=$wm_class
 Categories=Office;Utility;
@@ -604,7 +608,10 @@ dpkg-deb --extract "$stem.deb" "$work/installed"
 [[ $("$work/installed/usr/bin/$slug" --version) == "$expected" ]]
 [[ $(dpkg-deb --field "$stem.deb" Package) == "$slug" ]]
 # The installed desktop file takes a link, matches the window's app_id/WM_CLASS, and ships hicolor icons.
-grep -Fxq "Exec=/usr/bin/$slug %u" "$work/installed/usr/$desktop"
+grep -Fxq "Exec=$launcher %u" "$work/installed/usr/$desktop"
+if [ "${OPENCODE_RUNE_ADD_CPU_DESKTOP:-0}" = "1" ]; then
+  grep -Fxq "Exec=env RUNE_CPU_FIRST=only $launcher %u" "$work/installed/usr/$cpu_desktop"
+fi
 grep -Fxq "Icon=$slug" "$work/installed/usr/$desktop"
 grep -Fxq "StartupWMClass=$wm_class" "$work/installed/usr/$desktop"
 grep -Fxq "Name=$app_name" "$work/installed/usr/$desktop"
@@ -616,7 +623,7 @@ if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable && -z ${OPENCODE_RUNE_PACKAGE_SLUG:
   grep -Fxq "NoDisplay=true" "$work/installed/usr/$compat_desktop"
   if grep -q "^MimeType=" "$work/installed/usr/$compat_desktop"; then echo "The hidden desktop file must not claim the scheme" >&2; exit 1; fi
   if grep -q "^StartupWMClass=" "$work/installed/usr/$compat_desktop"; then echo "The hidden desktop file must not claim StartupWMClass" >&2; exit 1; fi
-  grep -Fxq "Exec=/usr/bin/$slug %u" "$work/installed/usr/$compat_desktop"
+  grep -Fxq "Exec=$launcher %u" "$work/installed/usr/$compat_desktop"
 fi
 if [[ -n $compat_relaunch_link ]]; then
   [[ -L "$work/installed/$compat_relaunch_link" ]]

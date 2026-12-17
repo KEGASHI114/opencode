@@ -99,7 +99,7 @@ pub const PROVIDER_CONNECT: u16 = 510;
 pub const SECRET_SET: u16 = 515;
 #[cfg(not(target_arch = "wasm32"))]
 pub const EGG_PLAY: u16 = 520;
-pub const FEEDBACK: u16 = 525;
+// [QJ-ICH] Slot 525 reserved for the removed public feedback command.
 #[cfg(not(target_arch = "wasm32"))]
 pub const LOGS_EXPORT: u16 = 530;
 #[cfg(not(target_arch = "wasm32"))]

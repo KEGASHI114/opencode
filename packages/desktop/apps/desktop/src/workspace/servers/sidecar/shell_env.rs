@@ -84,10 +84,11 @@ pub(super) fn cached_service_env(isolated: bool) -> BTreeMap<String, String> {
 fn apply_unix_shell_env(env: &mut BTreeMap<String, String>, shell_env: &BTreeMap<String, String>) {
     // Official deletes an inherited XDG_STATE_HOME when the user's shell didn't set one
     // (`environment.ts:53`), unless this run explicitly rooted dirs via RUNE_DIRS_ROOT.
-    if !shell_env.contains_key("XDG_STATE_HOME") && !crate::dirs::rooted() {
+    if !profiled() && !shell_env.contains_key("XDG_STATE_HOME") && !crate::dirs::rooted() {
         env.remove("XDG_STATE_HOME");
     }
     for (k, v) in shell_env {
+        if protected(k) { continue; }
         env.insert(k.clone(), v.clone());
     }
 }
@@ -114,6 +115,7 @@ pub(super) fn login_env() -> Option<BTreeMap<String, String>> {
         let mut env = utf8_env_vars();
         strip_appimage_env(&mut env);
         for (k, v) in shell_env {
+            if protected(k) { continue; }
             env.insert(k.clone(), v.clone());
         }
         Some(env)
@@ -182,7 +184,7 @@ pub(super) fn saved_service_env(
     // Like the CLI, keep the state directory Desktop looks in: a saved one would move the
     // registration away from it.
     saved.retain(|k, _| {
-        !k.is_empty()
+        !k.is_empty() && !protected(k)
             && if cfg!(windows) {
                 !k.eq_ignore_ascii_case("XDG_STATE_HOME")
             } else {
@@ -326,4 +328,41 @@ fn load_unix_shell_env() -> Option<BTreeMap<String, String>> {
             Probe::Timeout | Probe::Unavailable => None,
         },
     }
+}
+
+// [QJ-ICH] Both the plugin and the daemon inherit the launcher's roots.
+pub(super) fn profiled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        option_env!("OPENCODE_RUNE_BUNDLE_ID") == Some("cn.zj.qujiang.ich-assistant")
+            || ["OPENCODE_SYSTEM_CONFIG_DIR", "QJ_ICH_CONFIG_DIR", "QJ_ICH_AUDIT_ENABLED", "QJ_ICH_AUDIT_SPOOL"]
+                .iter().any(|key| std::env::var_os(key).is_some())
+    })
+}
+
+fn protected(key: &str) -> bool {
+    let key = key.to_ascii_uppercase();
+    key == "QJ_ICH_SERVICE_PROFILE"
+        || (profiled() && ["QJ_ICH_", "XDG_", "OPENCODE_"].iter().any(|prefix| key.starts_with(*prefix)))
+}
+
+pub(super) fn stamp(env: &mut BTreeMap<String, String>, staged: Option<&std::path::Path>) {
+    use sha2::{Digest, Sha256};
+    env.remove("QJ_ICH_SERVICE_PROFILE");
+    if !profiled() { return; }
+    let mut hash = Sha256::new();
+    for key in ["OPENCODE_SYSTEM_CONFIG_DIR", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_PROJECT_DISABLE",
+        "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT",
+        "OPENCODE_DISABLE_MODELS_SNAPSHOT", "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_ENABLE_MODELS_FETCH",
+        "QJ_ICH_CONFIG_DIR", "QJ_ICH_SYSTEM_DEFAULTS", "QJ_ICH_OPENCODE_CONFIG", "QJ_ICH_DATA_DIR",
+        "QJ_ICH_AUDIT_ENABLED", "QJ_ICH_AUDIT_SPOOL", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
+        if let Some(value) = lookup_env(Some(env), key) {
+            hash.update(key.as_bytes());
+            hash.update([0]);
+            hash.update(value.as_encoded_bytes());
+            hash.update([0]);
+        }
+    }
+    if let Some(binary) = staged { hash.update(binary.as_os_str().as_encoded_bytes()); }
+    env.insert("QJ_ICH_SERVICE_PROFILE".into(), format!("{:x}", hash.finalize()));
 }

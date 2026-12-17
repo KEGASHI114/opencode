@@ -274,17 +274,14 @@ impl Pickers {
     /// through the same default (`packages/app/src/providers/models/selection.tsx:425-430`,
     /// `packages/app/src/providers/models/agent.ts:5-7`). The server puts the configured
     /// `default_agent` first in `/api/agent` (`packages/core/src/agent.ts:53-70`), falling back
-    /// to `build` and then the first selectable primary agent; when agent switching is disabled,
-    /// `build` is preferred when available.
+    /// to the first visible agent. [QJ-ICH] Never invent an agent before the list lands.
     pub fn effective_agent<'a>(&'a self, agent: &'a str, agent_enabled: bool) -> &'a str {
-        if !agent.is_empty() {
+        let agents = &self.catalog.agents;
+        let Some(first) = agents.iter().find(|id| !id.trim().is_empty()) else { return agent };
+        if agent_enabled && !agent.trim().is_empty() && agents.iter().any(|id| id == agent) {
             return agent;
         }
-        let cat = &*self.catalog;
-        if !agent_enabled && cat.agents.iter().any(|a| a == "build") {
-            return "build";
-        }
-        cat.agents.first().map_or("build", String::as_str)
+        first.as_str()
     }
 
     pub(crate) fn manage_search_mut(&mut self) -> Option<&mut TextEdit> {

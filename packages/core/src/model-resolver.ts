@@ -12,7 +12,10 @@ import {
   AIError,
   ProviderID,
 } from "@opencode/ai/effect"
-import { Context, Effect, Layer, Schema, Struct } from "effect"
+import { Context, Effect, Layer, Option, Schema, Struct } from "effect"
+import { isDeepStrictEqual } from "node:util"
+import { Config } from "./config.js"
+import { QjIch } from "./config/qj-ich.js"
 import { AISDK } from "./aisdk.js"
 import { AISDKNative } from "./aisdk-native.js"
 import { Credential } from "./credential.js"
@@ -580,6 +583,7 @@ export const hasPackage = (model: Info) => Boolean(model.package)
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const config = Option.getOrUndefined(yield* Effect.serviceOption(Config.Service))
     const providers = yield* Provider.Service
     const models = yield* Model.Service
     const integrations = yield* Integration.Service
@@ -592,6 +596,40 @@ export const layer = Layer.effect(
     }
     const prepare = Effect.fn("ModelResolver.prepare")(function* (selected: Info, variant?: VariantID) {
       const provider = yield* providers.get(selected.providerID)
+      const selectedVariant = yield* withVariant(selected, variant)
+      const settings = Provider.mergeOverlay(provider?.settings, Provider.modelSettings(selectedVariant.settings))
+      // [QJ-ICH] Recheck the actual chat/media route after applying variants,
+      // before resolving credentials or loading a provider implementation.
+      const policy = config?.managed?.()
+      const bound = policy?.hub && (selected.providerID === "ich" || selected.providerID === "basalt")
+      const denied = () => new ModelConfigurationError({
+        providerID: selected.providerID,
+        modelID: selected.id,
+        package: selectedVariant.package ?? "unknown",
+        detail: "Managed model or credential unavailable. Sync the account and retry.",
+      })
+      if (policy?.providers) {
+        const route = policy.providers[selected.providerID]
+        const model = route?.models?.[selected.id]
+        const choice = model?.variants?.find((item) => item.id === variant)
+        const headers = Provider.mergeHeaders(Provider.mergeHeaders(route?.headers, model?.headers), choice?.headers)
+        const target = model?.settings?.baseURL ?? route?.settings?.baseURL
+        if (!provider || !route || !model || model.disabled ||
+          selected.modelID !== (model.modelID ?? selected.id) ||
+          !selectedVariant.package || selectedVariant.package !== (model.package ?? route.package) ||
+          !ProviderPackages.all.has(selectedVariant.package) ||
+          !settings || typeof target !== "string" || !target || settings.baseURL !== target ||
+          !isDeepStrictEqual(headers ?? {}, selectedVariant.headers ?? {}) ||
+          !isDeepStrictEqual(settings.headers, model.settings?.headers ?? route.settings?.headers) ||
+          settings.api !== undefined || settings.npm !== undefined || settings.package !== undefined ||
+          provider.experimental?.identity || provider.integrationID) return yield* denied()
+      }
+      if (bound && policy?.hub) {
+        const current = yield* Effect.promise(QjIch.bootstrap)
+        if (!current || current.owner !== policy.hub.owner || current.digest !== policy.hub.digest ||
+          typeof settings?.apiKey !== "string" || QjIch.digest(settings.apiKey) !== current.digest)
+          return yield* denied()
+      }
       // Read on every resolve, not when config loads, so each request carries the identity's current token.
       const authorized = <A>(effect: Effect.Effect<A, Identity.Error>) =>
         effect.pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
@@ -599,13 +637,11 @@ export const layer = Layer.effect(
       const named = provider?.experimental?.identity
       const token = named === undefined ? undefined : yield* authorized(identities.token(named))
       const connection =
-        token === undefined
+        token === undefined && !bound && !policy?.providers
           ? yield* integrations.connection.active(provider?.integrationID ?? Integration.ID.make(selected.providerID))
           : undefined
       const credential = connection ? yield* integrations.connection.resolve(connection) : undefined
-      const selectedVariant = yield* withVariant(selected, variant)
       const headers = yield* authorized(identities.headers(selectedVariant.headers))
-      const settings = Provider.mergeOverlay(provider?.settings, Provider.modelSettings(selectedVariant.settings))
       const runtimeInfo: RuntimeInfo =
         named === undefined || token === undefined
           ? { ...selectedVariant, headers, settings }
@@ -736,5 +772,5 @@ function usesAPIKeyAuth(packageName: string | undefined) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Provider.node, Model.node, Integration.node, Identity.node, Npm.node, AISDK.node],
+  deps: [Config.node, Provider.node, Model.node, Integration.node, Identity.node, Npm.node, AISDK.node],
 })

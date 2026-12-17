@@ -221,6 +221,67 @@ impl binding::Service for ComposerServiceHost {
         })
     }
 
+    // [QJ-ICH] Like SetVariant, validate on the live projection before queuing
+    // the mutation. The picker owns per-agent memory, effort and persistence.
+    fn set_agent(&self, _ctx: &mut HostCtx<'_>, agent_id: String) -> JsResult<bool> {
+        use crate::pickers::{Kind, PickerHost as _};
+        with_app("Composer.SetAgent", |app| {
+            if !composer_editable(app) || !app.picker_agents_ready() || agent_id.trim().is_empty()
+                || !app.pickers().catalog.agents.iter().any(|id| id == &agent_id)
+                || (!app.picker_agent_enabled() && app.selection().agent != agent_id)
+            {
+                return Ok(false);
+            }
+            let scope = app.picker_scope();
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                if composer_editable(s) && s.picker_scope() == scope && s.picker_agents_ready()
+                    && s.pickers().catalog.agents.iter().any(|id| id == &agent_id)
+                    && s.apply_selection_for(Kind::Agent, &agent_id)
+                {
+                    tx.instant();
+                    crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Composer);
+                }
+            }));
+            Ok(true)
+        })
+    }
+
+    fn is_agent(&self, _ctx: &mut HostCtx<'_>, agent_id: String) -> JsResult<bool> {
+        use crate::pickers::PickerHost as _;
+        cx::read(Dep::Composer);
+        with_app("Composer.IsAgent", |app| {
+            Ok(composer_editable(app) && app.picker_agents_ready()
+                && !agent_id.trim().is_empty() && app.selection().agent == agent_id)
+        })
+    }
+
+    fn try_set_model(&self, ctx: &mut HostCtx<'_>, provider_id: String, model_id: String) -> JsResult<bool> {
+        let model = opencode_kit::model::ModelRef {
+            provider: provider_id, id: model_id, variant: String::new(),
+        };
+        let available = with_app("Composer.TrySetModel", |app| {
+            Ok(composer_editable(app) && app.picker_list_ready(crate::connect::PickerList::Models)
+                && app.composer_ext.pickers.is_model_available(&model))
+        })?;
+        if available {
+            self.set_model(ctx, model.provider, model.id, None)?;
+        }
+        Ok(available)
+    }
+
+    fn refresh_catalogs(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
+        with_app("Composer.RefreshCatalogs", |app| {
+            if !app.live() || !crate::servers::runtime::active(app).is_sidecar() { return Ok(false); }
+            app.later(Box::new(|s: &mut App, tx: &mut Tx| {
+                if s.live() && crate::servers::runtime::active(s).is_sidecar() {
+                    crate::connect::picker_reads::refresh_lists(s, &crate::connect::PickerList::ALL);
+                    tx.instant();
+                }
+            }));
+            Ok(true)
+        })
+    }
+
     fn quotable(&self, _ctx: &mut HostCtx<'_>) -> JsResult<bool> {
         cx::read(Dep::Composer);
         with_app("Composer.Quotable", |app| Ok(crate::quote::QuoteHost::quote_session(app).is_some()))

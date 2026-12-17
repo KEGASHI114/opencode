@@ -152,7 +152,11 @@ const paths = Effect.gen(function* () {
 export function processEnv(env: Info["env"]) {
   if (env === undefined) return undefined
   const { XDG_STATE_HOME: _state, ...rest } = env
-  return rest
+  // [QJ-ICH] Saved settings must not override the launch profile after election.
+  return Object.fromEntries(Object.entries(rest).filter(([name]) =>
+    name.toUpperCase() !== "QJ_ICH_SERVICE_PROFILE" &&
+    (!process.env.QJ_ICH_SERVICE_PROFILE || !/^(QJ_ICH_|OPENCODE_|XDG_)/i.test(name)),
+  ))
 }
 
 export const registrationFile = Effect.fnUntraced(function* () {

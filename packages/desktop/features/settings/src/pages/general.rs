@@ -332,44 +332,6 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
 }
 
 #[inline(never)]
-fn help_feedback_link_face(p: &Pal) -> El {
-    let words = t!("settings.helpFeedback");
-    row()
-        .key("settings-help-feedback")
-        .role("link")
-        .label(words)
-        .gap(6.0)
-        .center_y()
-        .radius(4.0)
-        .focus_default(p)
-        .hover_group_focus()
-        .child(
-            col()
-                .key("help-label")
-                .child(text(words).font(super::NAME_REGULAR).color(p.muted).group_color(p.text))
-                .child(
-                    rune::el()
-                        .key("help-underline")
-                        .pin(Some(0.0), None, Some(0.0), Some(1.0))
-                        .h(1.0)
-                        .fill(p.muted)
-                        .child(rune::el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(p.text).group_opacity(0.0, 1.0)),
-                ),
-        )
-        .child(rune::icon(&super::console_link::ARROW_UP_RIGHT, 14.0).color(p.muted).group_color(p.text))
-}
-
-/// Official Preferences header link (`general.tsx:335-343`, `external-link.tsx:13`):
-/// `ExternalLink` adds `underline` which wins over `no-underline` in Tailwind v4 cascade, so the
-/// link rests underlined in `text-muted` and shifts to `text-base` on hover/focus.
-#[allow(dead_code)] // [QJ-ICH]
-#[inline(never)]
-fn help_feedback_link<H: SettingsHost + 'static>(p: &Pal) -> El {
-    const URL: &str = "https://opencode.ai/desktop-feedback";
-    help_feedback_link_face(p).on_press(|s: &mut H, tx: &mut Tx| crate::open_external(s, URL, tx))
-}
-
-#[inline(never)]
 fn placement_group_frame(p: &Pal, items: [El; 2]) -> El {
     row()
         .key("terminal-placement-control")

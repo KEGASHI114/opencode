@@ -12,10 +12,6 @@ let _action = null;
 function getAction() {
     return _action || (_action = require("./action.js"));
 }
-let _whatsnew = null;
-function getWhatsNew() {
-    return _whatsnew || (_whatsnew = require("./whatsnew.js"));
-}
 let _view = null;
 function getView() {
     return _view || (_view = require("./view.js"));
@@ -29,7 +25,6 @@ module.exports = plugin.defineWindow((ctx) => {
     const Dialog = ctx.GetService("Dialog");
     const Contracts = ctx.GetService("Contracts");
     const App = ctx.GetService("App");
-    const Http = ctx.GetService("Http");
     const Images = ctx.GetService("Images");
     const Theme = ctx.GetService("Theme");
     const Commands = ctx.GetService("Commands");
@@ -409,103 +404,15 @@ module.exports = plugin.defineWindow((ctx) => {
         },
     });
 
-    // What's New after an update (`whats-new-machine.ts`). Skip loading `whatsnew.js` on
-    // unchanged versions, first runs, disabled release notes, and dev builds (same transition as
-    // `whatsnew.init`).
-    const currentVersion = typeof App.Version === "string" && App.Version.trim() !== "" ? App.Version.trim() : null;
+    // [QJ-ICH] No upstream requests, including upgrades from a release with saved preferences.
     const previous = asObject(seen.Get());
-    const previousVersion = typeof previous.version === "string" && previous.version.trim() !== "" ? previous.version.trim() : null;
-    const previousTag = typeof previous.tag === "string" && previous.tag.trim() !== "" ? previous.tag.trim() : null;
-    const notesEnabled = boolPref(releaseNotes.Get(), true);
-    let whatsState;
-    let startEffects;
-    if (!currentVersion || previousVersion === currentVersion) {
-        whatsState = { status: "done" };
-        startEffects = [];
-    } else if (!previousVersion || !notesEnabled || App.Channel === "dev" || getWhatsNew().isDevVersion(currentVersion)) {
-        whatsState = { status: "done" };
-        startEffects = [{ type: "mark-seen", version: currentVersion, tag: previousTag }];
-    } else {
-        [whatsState, startEffects] = getWhatsNew().init({
-            version: currentVersion,
-            previousVersion,
-            previousTag,
-            enabled: notesEnabled,
-            channel: App.Channel,
-        });
+    if (App.Version && App.Version !== previous.version) {
+        const next = { version: App.Version };
+        if (previous.tag) next.tag = previous.tag;
+        seen.Set(next);
     }
-    let timer = null;
-
-    function runWhatsNew(effect) {
-        if (effect.type === "mark-seen") {
-            const next = { version: effect.version };
-            if (typeof effect.tag === "string" && effect.tag !== "") {
-                next.tag = effect.tag;
-            }
-            seen.Set(next);
-        } else if (effect.type === "abort-load") {
-            if (timer) {
-                task.cancel(timer);
-                timer = null;
-            }
-        } else if (effect.type === "open") {
-            Dialog.Open("release", { highlights: effect.content.highlights });
-        } else if (effect.type === "load") {
-            timer = task.delay(effect.timeout, () => {
-                timer = null;
-                dispatchWhatsNew({ type: "load.timed-out" });
-            });
-            task.spawn(async () => {
-                try {
-                    const wn = getWhatsNew();
-                    const res = await Http.FetchAsync({
-                        url: wn.CHANGELOG_URL,
-                        headers: { Accept: "application/json" },
-                        timeout: effect.timeout,
-                    });
-                    if (!res || !res.ok) {
-                        dispatchWhatsNew({ type: "load.failed" });
-                        return;
-                    }
-                    const resolved = wn.resolve(res.json, effect.version, effect.previousVersion, effect.previousTag);
-                    dispatchWhatsNew({
-                        type: "loaded",
-                        tag: resolved.tag,
-                        published: resolved.published,
-                        content: {
-                            highlights: resolved.highlights,
-                        },
-                    });
-                } catch (_err) {
-                    dispatchWhatsNew({ type: "load.failed" });
-                }
-            });
-        }
-    }
-
-    function dispatchWhatsNew(event) {
-        if (whatsState.status === "done") {
-            return;
-        }
-        const [next, effects] = getWhatsNew().transition(whatsState, event);
-        whatsState = next;
-        for (const effect of effects) {
-            runWhatsNew(effect);
-        }
-    }
-
-    for (const effect of startEffects) {
-        runWhatsNew(effect);
-    }
-    // Turning release notes off while the notes load means they never open.
-    releaseNotes.Changed.Connect(() => {
-        if (whatsState.status === "loading" && !boolPref(releaseNotes.Get(), true)) {
-            dispatchWhatsNew({ type: "disabled" });
-        }
-    });
 
     ctx.Disposing.Connect(() => {
         dispatchWindow({ type: "disposed" });
-        dispatchWhatsNew({ type: "disposed" });
     });
 });

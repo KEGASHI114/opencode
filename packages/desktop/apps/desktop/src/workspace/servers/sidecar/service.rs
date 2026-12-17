@@ -130,7 +130,7 @@ pub(super) fn discover(file: &Path, required_version: Option<&str>) -> Option<Di
     let ProbeOutcome::Service(found) = probe_result(&info, &mut agent) else {
         return None;
     };
-    if found.state != ServiceState::Ready || !found.compatible {
+    if found.info.profile.is_some() || found.state != ServiceState::Ready || !found.compatible {
         return None;
     }
     if !matches_version(found.version.as_deref(), required_version) {
@@ -650,7 +650,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
 
         if let ProbeOutcome::Service(svc) = outcome {
             pool.service_answered();
-            match decide(&svc, opts.version) {
+            match decide(&svc, opts.version, opts.env.get("QJ_ICH_SERVICE_PROFILE").map(String::as_str)) {
                 Decision::Fail(err) => return Err(err),
                 Decision::Reuse => {
                     pty_handoff::complete(opts.file, &svc.info);
@@ -677,7 +677,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                 if !probed_now
                     && let Some(current) = &info
                     && let ProbeOutcome::Service(svc) = probe_result(current, &mut agent)
-                    && decide(&svc, opts.version) == Decision::Reuse
+                    && decide(&svc, opts.version, opts.env.get("QJ_ICH_SERVICE_PROFILE").map(String::as_str)) == Decision::Reuse
                 {
                     pty_handoff::complete(opts.file, &svc.info);
                     return Ok(Discovered { endpoint: svc.endpoint, pid: svc.info.pid, version: svc.version });
