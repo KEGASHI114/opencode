@@ -53,6 +53,7 @@ _SENSITIVE_RE = re.compile(
     re.I,
 )
 _ISO_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
+_OWNER_RE = re.compile(r"^[0-9a-f]{16}$")
 
 
 def default_data_dir() -> Path:
@@ -64,13 +65,18 @@ def default_data_dir() -> Path:
     return Path.home() / ".local" / "share" / "qj-ich"
 
 
-def default_queue_db(hub_url: str = "", username: str = "") -> Path:
+def queue_db_for_owner(owner: str) -> Path:
     base = Path(os.environ.get("QJ_ICH_AUDIT_DB") or (default_data_dir() / "audit_queue.db")).expanduser()
+    safe = owner if (owner == "unattributed" or _OWNER_RE.match(owner)) else "unattributed"
+    return base.with_name(f"{base.stem}_{safe}{base.suffix}")
+
+
+def default_queue_db(hub_url: str = "", username: str = "") -> Path:
     owner = "unattributed"
     if hub_url and username:
         identity = hub_url.rstrip("/") + "\n" + username.strip().lower()
         owner = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
-    return base.with_name(f"{base.stem}_{owner}{base.suffix}")
+    return queue_db_for_owner(owner)
 
 
 class SameOriginRedirect(urllib.request.HTTPRedirectHandler):
@@ -179,6 +185,107 @@ def enqueue_events(events: list[dict[str, Any]], db_path: Path | None = None) ->
     return added, dropped
 
 
+def _append_isolated(path: Path, lines: list[str]) -> None:
+    if not lines:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = "".join(line + "\n" for line in lines)
+    if os.name != "nt":
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+    else:
+        with path.open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+
+
+def _valid_held_owner(name: str, spool_name: str) -> str | None:
+    prefix = spool_name + "."
+    suffix = ".held"
+    if not (name.startswith(prefix) and name.endswith(suffix)):
+        return None
+    owner = name[len(prefix) : len(name) - len(suffix)]
+    if owner == "unattributed" or _OWNER_RE.match(owner):
+        return owner
+    return None
+
+
+def _drain_owner_for_held(name: str, spool_name: str) -> str | None:
+    prefix = f".{spool_name}."
+    if not (name.startswith(prefix) and name.endswith(".drain")):
+        return None
+    rest = name[len(prefix) : len(name) - len(".drain")]
+    marker = ".held."
+    idx = rest.find(marker)
+    if idx <= 0:
+        return None
+    owner = rest[:idx]
+    if owner == "unattributed" or _OWNER_RE.match(owner):
+        return owner
+    return None
+
+
+def ingest_held(spool_path: Path | None = None, db_path: Path | None = None) -> tuple[int, int]:
+    """Route verified `<spool>.<owner>.held` completions into each owner's isolated queue.
+
+    Lines are routed only when both the filename suffix and `event_id` prefix match the same
+    pseudonymous owner digest (or `unattributed`). Unverified or malformed lines are appended
+    to `<spool>.<owner>.held.review` so they are never dropped or attributed to another account.
+    Returns `(added_for_caller_db, quarantined_count)`.
+    """
+    sp = spool_path or default_spool_path()
+    if not sp.parent.is_dir():
+        return 0, 0
+    caller_db = (db_path or default_queue_db()).resolve()
+    entries = sorted(sp.parent.iterdir())
+    work: list[tuple[str, Path, bool]] = []
+    for p in entries:
+        owner = _drain_owner_for_held(p.name, sp.name)
+        if owner is not None and p.is_file():
+            work.append((owner, p, False))
+    for p in entries:
+        owner = _valid_held_owner(p.name, sp.name)
+        if owner is not None and p.is_file() and not p.is_symlink() and p.stat().st_size > 0:
+            work.append((owner, p, True))
+    added_for_caller = 0
+    quarantined = 0
+    for owner, src, should_rotate in work:
+        if should_rotate:
+            rotated = sp.with_name(f".{src.name}.{os.getpid()}.{time.time_ns()}.drain")
+            os.replace(src, rotated)
+        else:
+            rotated = src
+        verified: list[dict[str, Any]] = []
+        review: list[str] = []
+        id_prefix = owner + "-"
+        for line in rotated.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                review.append(line)
+                continue
+            eid = obj.get("event_id") if isinstance(obj, dict) else None
+            if isinstance(eid, str) and eid.startswith(id_prefix) and len(eid) > len(id_prefix):
+                ev = sanitize_event(obj)
+                if ev is not None and ev["event_id"].startswith(id_prefix):
+                    verified.append(ev)
+                    continue
+            review.append(line)
+        target_db = queue_db_for_owner(owner)
+        if verified:
+            count, dropped = enqueue_events(verified, db_path=target_db)
+            quarantined += dropped
+            if target_db.resolve() == caller_db:
+                added_for_caller += count
+        if review:
+            _append_isolated(sp.with_name(f"{sp.name}.{owner}.held.review"), review)
+            quarantined += len(review)
+        rotated.unlink()
+    return added_for_caller, quarantined
+
+
 def ingest_spool(spool_path: Path | None = None, db_path: Path | None = None) -> tuple[int, int]:
     """Atomically rotate and drain the JSONL spool written by the core audit plugin."""
     sp = spool_path or default_spool_path()
@@ -187,7 +294,8 @@ def ingest_spool(spool_path: Path | None = None, db_path: Path | None = None) ->
     # Finish old rotations before touching the current file. Switching identities is
     # serialized with this operation and aborts if a commit fails.
     drains = sorted(p for p in sp.parent.iterdir()
-                    if p.name.startswith(f".{sp.name}.") and p.name.endswith(".drain"))
+                    if p.name.startswith(f".{sp.name}.") and p.name.endswith(".drain")
+                    and _drain_owner_for_held(p.name, sp.name) is None)
     added = bad = 0
     for rotated in drains + [sp]:
         if rotated == sp:
@@ -207,7 +315,8 @@ def ingest_spool(spool_path: Path | None = None, db_path: Path | None = None) ->
         added += count
         bad += dropped
         rotated.unlink()
-    return added, bad
+    held_added, held_quarantined = ingest_held(spool_path=sp, db_path=db_path)
+    return added + held_added, bad + held_quarantined
 
 
 def queue_status(db_path: Path | None = None) -> dict[str, Any]:

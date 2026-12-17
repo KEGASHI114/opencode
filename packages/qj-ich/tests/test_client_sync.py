@@ -401,3 +401,43 @@ def test_cli_self_test_and_mcp_notifications(local, mock_hub):
         proc = subprocess.run([sys.executable, str(PKG_DIR / "mcp" / server / "server.py")],
                               input="\n".join(map(json.dumps, messages)).encode(), capture_output=True, timeout=15, check=True)
         assert json.loads(proc.stdout) == {"jsonrpc": "2.0", "id": 3, "result": {}}
+
+
+def test_ingest_held_routes_verified_and_quarantines_unknown(local, mock_hub):
+    import hashlib
+    url, state, _ = mock_hub
+    owner_a = hashlib.sha256((url.rstrip("/") + "\nfirst").encode("utf-8")).hexdigest()[:16]
+    owner_b = hashlib.sha256((url.rstrip("/") + "\nsecond").encode("utf-8")).hexdigest()[:16]
+    spool = aq.default_spool_path()
+    spool.parent.mkdir(parents=True, exist_ok=True)
+    held_a = spool.with_name(f"{spool.name}.{owner_a}.held")
+    held_a.write_text(
+        "\n".join([
+            json.dumps(_event(f"{owner_a}-11111111-1111-4111-8111-111111111111")),
+            json.dumps(_event(f"{owner_b}-22222222-2222-4222-8222-222222222222")),
+            "{malformed json",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    held_unattr = spool.with_name(f"{spool.name}.unattributed.held")
+    held_unattr.write_text(json.dumps(_event("unattributed-3333")) + "\n", encoding="utf-8")
+    held_bad_name = spool.with_name(f"{spool.name}.not-a-digest.held")
+    held_bad_name.write_text(json.dumps(_event("not-a-digest-4444")) + "\n", encoding="utf-8")
+
+    # User B flushes: must NOT upload user A's held event, while routing it to user A's isolated DB.
+    assert hs.cmd_login(url, "second", "goodpass")["ok"]
+    res_b = hs.cmd_flush_audit()
+    assert res_b["ok"] and res_b["sent"] == 0 and res_b["pending"] == 0 and not state["batches"]
+    assert not held_a.exists() and not held_unattr.exists()
+    assert held_bad_name.exists()
+    review = spool.with_name(f"{spool.name}.{owner_a}.held.review")
+    review_lines = review.read_text(encoding="utf-8").splitlines()
+    assert len(review_lines) == 2 and owner_b in review_lines[0] and "{malformed json" in review_lines[1]
+    assert aq.queue_status(aq.default_queue_db(url, "first"))["pending"] == 1
+    assert aq.queue_status(aq.default_queue_db())["pending"] == 1
+
+    # User A logs in and flushes: uploads only their own verified held event.
+    assert hs.cmd_login(url, "first", "goodpass")["ok"]
+    res_a = hs.cmd_flush_audit()
+    assert res_a["ok"] and res_a["sent"] == 1
+    assert state["batches"][0][0]["event_id"] == f"{owner_a}-11111111-1111-4111-8111-111111111111"

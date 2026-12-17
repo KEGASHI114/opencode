@@ -36,9 +36,16 @@ let reloads = 0
 let refreshes = 0
 let running = false
 let interrupts = 0
+let commitDelay = 0
+const queuedCommits = []
 const task = {
   spawn(fn) { pending.push(fn()) },
-  wait() { return Promise.resolve() },
+  wait() {
+    for (let i = queuedCommits.length - 1; i >= 0; i--) {
+      if (--queuedCommits[i].left <= 0) queuedCommits.splice(i, 1)[0].apply()
+    }
+    return Promise.resolve()
+  },
   delay(seconds, run) {
     const timer = { seconds, run, cancel() { this.cancelled = true } }
     timers.push(timer)
@@ -82,9 +89,21 @@ const services = {
   },
   Composer: {
     Active: () => true, Text: () => draft, SetText(value) { draft = value }, Focus() {},
-    SetAgent(id) { if (agentListed && agentApplied) agent = id; return agentListed },
+    SetAgent(id) {
+      if (agentListed && agentApplied) {
+        if (commitDelay > 0) queuedCommits.push({ left: commitDelay, apply: () => { agent = id } })
+        else agent = id
+      }
+      return agentListed
+    },
     IsAgent: (id) => agent === id,
-    TrySetModel(providerId, modelId) { if (ready) model = { providerId, modelId }; return ready },
+    TrySetModel(providerId, modelId) {
+      if (ready) {
+        if (commitDelay > 0) queuedCommits.push({ left: commitDelay, apply: () => { model = { providerId, modelId } } })
+        else model = { providerId, modelId }
+      }
+      return ready
+    },
     Model: () => model, RefreshCatalogs() { refreshes++; return true },
   },
   Toast: {
@@ -149,6 +168,23 @@ for (const [id, expected, profile] of [
   assert.equal(notices.at(-1)[0], "success")
 }
 const launch = grid.find((item) => item.key === "draft-task-archive").onPress
+// Delayed app.later commit across multiple frames must still confirm success (no false warning toast).
+agent = undefined; model = undefined; commitDelay = 3
+grid.find((item) => item.key === "draft-task-publicity").onPress()
+await settle()
+assert.equal(agent, "宣传文案专员")
+assert.deepEqual(model, { providerId: "ich", modelId: "writer" })
+assert.equal(notices.at(-1)[0], "success")
+// Rapid card switch cancels the stale confirmation toast.
+const beforeRapid = notices.length
+grid.find((item) => item.key === "draft-task-activity").onPress()
+grid.find((item) => item.key === "draft-task-archive").onPress()
+await settle()
+assert.equal(notices.length, beforeRapid + 1)
+assert.equal(notices.at(-1)[0], "success")
+assert.equal(notices.at(-1)[1], strings["task.archive.title"])
+commitDelay = 0
+agent = "材料校对员"
 draft = "unfinished"
 launch()
 assert.equal(draft, "unfinished")

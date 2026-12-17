@@ -40,7 +40,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const Servers = ctx.GetService("Servers");
     const state = {
         busy: false, status: null, error: "", activation: "", syncFailure: "", testChecks: null,
-        lastPrompt: "", confirmStop: false, timer: null, delay: 300, flushing: false,
+        lastPrompt: "", confirmStop: false, timer: null, delay: 300, flushing: false, pickSeq: 0,
     };
     let titlebarItem = null;
 
@@ -347,12 +347,20 @@ module.exports = plugin.defineWindow((ctx) => {
         Composer.SetText(state.lastPrompt);
         Composer.Focus();
         const prompt = state.lastPrompt;
-        // Picker mutations are queued by the host. Read the committed selection on the next frame.
+        const seq = ++state.pickSeq;
+        if (!agent || !model) {
+            Toast.Info(I18n.T("status.pick"));
+            return;
+        }
+        // Picker mutations are queued via app.later; poll briefly so slower frames finish committing.
         task.spawn(async () => {
-            await task.wait();
-            const chosen = Composer.Model();
-            if (agent && model && Composer.IsAgent(item.agent) && chosen && chosen.providerId === "ich" &&
-                chosen.modelId === item.profile && Composer.Text() === prompt) {
+            const ok = await confirmCommit(seq, () => {
+                const chosen = Composer.Model();
+                return Composer.IsAgent(item.agent) && chosen && chosen.providerId === "ich" &&
+                    chosen.modelId === item.profile && Composer.Text().trim() === prompt.trim();
+            });
+            if (seq !== state.pickSeq) return;
+            if (ok) {
                 Toast.Success(I18n.T("task." + item.id + ".title"), item.agent + " · ich/" + item.profile);
                 return;
             }
@@ -360,13 +368,30 @@ module.exports = plugin.defineWindow((ctx) => {
         });
     }
 
+    async function confirmCommit(seq, check) {
+        for (let i = 0; i < 10; i++) {
+            await (i === 0 ? task.wait() : task.wait(0.05));
+            if (seq !== state.pickSeq) return false;
+            if (check()) return true;
+        }
+        return false;
+    }
+
     function switchProfile(id) {
         if (!canChoose()) return;
         const accepted = Composer.TrySetModel("ich", id);
+        const seq = ++state.pickSeq;
+        if (!accepted) {
+            Toast.Info(I18n.T("status.model"));
+            return;
+        }
         task.spawn(async () => {
-            await task.wait();
-            const chosen = Composer.Model();
-            if (accepted && chosen && chosen.providerId === "ich" && chosen.modelId === id) {
+            const ok = await confirmCommit(seq, () => {
+                const chosen = Composer.Model();
+                return chosen && chosen.providerId === "ich" && chosen.modelId === id;
+            });
+            if (seq !== state.pickSeq) return;
+            if (ok) {
                 Toast.Success(I18n.T("profile." + id), "ich/" + id);
                 return;
             }

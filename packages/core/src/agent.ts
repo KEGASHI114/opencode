@@ -68,7 +68,11 @@ const layer = Layer.effect(
       }
     }
     const list = (data: Data) => {
-      const agents = Array.fromIterable(data.agents.values())
+      // [QJ-ICH] Apply managed hidden flags before the config/agent plugin runs
+      // so cold-start /api/agent never exposes hidden build/plan agents.
+      const agents = Array.fromIterable(data.agents.values()).map((agent) =>
+        hidden(agent.id) && !agent.hidden ? { ...agent, hidden: true } : agent,
+      )
       const selected = selectedDefault(data)
       if (!selected) return agents
       return [selected, ...agents.filter((agent) => agent.id !== selected.id)]

@@ -158,6 +158,7 @@ def live(cli, root, role, gateway):
                 time.sleep(0.25)
                 continue
             agents = [row["id"] for row in rows if not row.get("hidden") and row.get("mode") != "subagent"]
+            assert not {"build", "plan"} & set(agents), f"{role} exposed hidden dev agent during startup: {agents}"
             if set(agents) == AGENTS and len(agents) == 4 and agents[0] == default_agent:
                 profiles = {row["id"] for row in models if row["providerID"] == "ich"}
                 if {"default", "writer", "vision", "fast"} <= profiles:
