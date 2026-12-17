@@ -19,28 +19,28 @@ const QUICK_TASKS = [
         title: "填写活动材料",
         desc: "检查当前活动文件夹，补齐信息后生成活动记录与方案（宋体、不覆写原稿）。",
         profile: "writer",
-        prompt: "请使用 activity-doc 智能体检查当前文件夹的照片和文档，先列出待确认字段，再生成活动记录与活动方案 .docx。",
+        prompt: "请以「活动材料专员」身份检查当前文件夹的照片和文档，先列出待确认字段，再生成活动记录与活动方案 .docx。",
     },
     {
         id: "publicity",
         title: "写宣传推文",
         desc: "基于活动素材与馆内非遗名录，撰写公众号推文、新闻通稿或活动预告。",
         profile: "writer",
-        prompt: "请使用 publicity 智能体，先查看当前文件夹素材并检索馆内名录核对出处，撰写一篇公众号推文（附 3 个备选标题与发布前核对清单）。",
+        prompt: "请以「宣传文案专员」身份，先查看当前文件夹素材并检索馆内名录核对出处，撰写一篇公众号推文（附 3 个备选标题与发布前核对清单）。",
     },
     {
         id: "archive",
         title: "查非遗名录",
         desc: "只读检索 1–10 批非遗名录与街区档案索引，回答问题并逐条标注出处。",
         profile: "fast",
-        prompt: "请使用 archive 智能体检索馆内非遗名录，回答以下问题并逐条标注 [出处：文件名 · 批次 · 位置]：",
+        prompt: "请以「名录台账助手」身份检索馆内非遗名录，回答以下问题并逐条标注 [出处：文件名 · 批次 · 位置]：",
     },
     {
         id: "review",
         title: "校对已有文档",
         desc: "只读核查活动 Word 字体、编号、图片比例、跨页一致与隐私合规。",
         profile: "writer",
-        prompt: "请使用 reviewer 智能体以只读模式校对当前文件夹中的活动 .docx 成稿，输出格式、事实与隐私核查报告，不要修改原文件。",
+        prompt: "请以「材料校对员」身份以只读模式校对当前文件夹中的活动 .docx 成稿，输出格式、事实与隐私核查报告，不要修改原文件。",
     },
 ];
 
@@ -57,6 +57,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const Layout = ctx.GetService("Layout");
     const Process = ctx.GetService("Process");
     const Server = ctx.GetService("Server");
+    const Sessions = ctx.GetService("Sessions");
     const Toast = ctx.GetService("Toast");
     const changed = ctx.CreateSignal();
 
@@ -130,7 +131,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const res = await runSyncCli(force ? ["sync", "--force"] : ["sync"]);
         if (res.ok) {
             try {
-                await Server.RequestAsync("POST", "/api/config/reload");
+                await Server.RequestAsync("POST", "/api/location/reload");
             } catch (_) {}
             await runSyncCli(["flush-audit"]);
             Toast.Success(res.changed ? `已同步模型清单 v${res.manifest_version ?? "?"}` : "当前已是最新模型清单");
@@ -407,6 +408,19 @@ module.exports = plugin.defineWindow((ctx) => {
         onFocus: () => task.spawn(refreshStatus),
     });
 
+    function openWorkbench() {
+        const routed = Sessions.Routed();
+        if (routed && routed.id) {
+            Layout.OpenPanel("workbench", { sessionId: routed.id });
+        } else {
+            // Session side panels require an active session; on the blank draft screen,
+            // fall back to the plugin's Settings page so users can sign in and test first.
+            Layout.OpenSettings("account");
+            Toast.Info("当前尚未开始对话，已为您打开「非遗中心账号」设置页；发起对话后再输入 /ich 可展开右侧工作台。");
+        }
+        task.spawn(refreshStatus);
+    }
+
     ctx.AddSettingsPage({
         id: "account",
         title: I18n.T("settings.title"),
@@ -415,7 +429,10 @@ module.exports = plugin.defineWindow((ctx) => {
         render: (view) => {
             const ver = `${changed.Version()}:${state.busy}:${hubUrlEd.Version()}:${userEd.Version()}:${passEd.Version()}:${curPwEd.Version()}:${newPwEd.Version()}`;
             return view.Memo("qj-ich-settings", ver, () =>
-                ui.col({ key: "qj-ich-set-root", w: "full", gap: 12, pad: 4 }, [renderAccountBlock("set")])
+                ui.col({ key: "qj-ich-set-root", w: "full", gap: 12, pad: 4 }, [
+                    renderAccountBlock("set"),
+                    ui.text("提示：完成登录并开始任意对话后，在输入框执行 /ich 可打开右侧「非遗工作台」快捷任务面板。", LABEL, { key: "set-tip" }),
+                ])
             );
         },
     });
@@ -425,10 +442,7 @@ module.exports = plugin.defineWindow((ctx) => {
         title: I18n.T("command.open.title"),
         description: I18n.T("panel.description"),
         slash: { name: "ich", arguments: false },
-        run: () => {
-            Layout.OpenPanel("workbench");
-            task.spawn(refreshStatus);
-        },
+        run: () => openWorkbench(),
     });
 
     ctx.AddCommand({
@@ -441,7 +455,7 @@ module.exports = plugin.defineWindow((ctx) => {
         id: "test",
         title: I18n.T("command.test.title"),
         run: () => {
-            Layout.OpenPanel("workbench");
+            openWorkbench();
             task.spawn(doTest);
         },
     });

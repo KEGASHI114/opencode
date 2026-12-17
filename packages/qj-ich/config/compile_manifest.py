@@ -26,19 +26,20 @@ PROFILE_LABELS = {
     "fast": "ICH Fast Profile",
 }
 
+# OpenCode v2 registers markdown agents under their frontmatter `name` field when present.
 DEFAULT_AGENT_BY_ROLE = {
-    "editor": "activity-doc",
-    "reviewer": "reviewer",
-    "readonly": "archive",
-    "admin": "activity-doc",
+    "editor": "活动材料专员",
+    "reviewer": "材料校对员",
+    "readonly": "名录台账助手",
+    "admin": "活动材料专员",
 }
 
 
 def default_agent_for_role(role: str | None) -> str:
     """Return the recommended default primary agent ID for a given RBAC role."""
     if not role:
-        return "activity-doc"
-    return DEFAULT_AGENT_BY_ROLE.get(role.strip().lower(), "activity-doc")
+        return "活动材料专员"
+    return DEFAULT_AGENT_BY_ROLE.get(role.strip().lower(), "活动材料专员")
 
 
 def build_mcp_servers(
@@ -217,7 +218,7 @@ def compile_opencode_config(
     role_policy: dict[str, Any] | None = None,
     base_url_overrides: dict[str, str] | None = None,
     api_key_overrides: dict[str, str] | None = None,
-    default_agent: str = "activity-doc",
+    default_agent: str = "活动材料专员",
     instructions: list[str] | None = None,
     skills: list[str] | None = None,
     mcp_servers: dict[str, Any] | None = None,
@@ -318,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", required=True, help="Path to models-manifest.json")
     parser.add_argument("--policy", help="Optional path to policies.<role>.json")
     parser.add_argument("--output", help="Output path for opencode.json (prints to stdout if omitted)")
-    parser.add_argument("--default-agent", default="activity-doc", help="Default primary agent ID")
+    parser.add_argument("--default-agent", default="活动材料专员", help="Default primary agent ID")
     parser.add_argument("--instruction", action="append", default=[], help="Instruction file path (repeatable)")
     parser.add_argument("--skill-dir", action="append", default=[], help="Skill directory path (repeatable)")
     parser.add_argument("--docx-server", help="Path to mcp/docx-tools/server.py")

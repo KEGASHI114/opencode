@@ -294,7 +294,7 @@ jobs:
           OPENCODE_RUNE_BUNDLE_ID: "cn.zj.qujiang.ich-assistant"
           OPENCODE_RUNE_URL_SCHEME: "qj-ich"
           OPENCODE_RUNE_DEFAULT_LOCALE: "zh"
-          OPENCODE_RUNE_DEB_RECOMMENDS: "libreoffice-writer, poppler-utils, python3, python3-docx, python3-pil"
+          OPENCODE_RUNE_DEB_RECOMMENDS: "libreoffice-writer, poppler-utils, python3, python3-pip, python3-lxml, python3-pil"
         run: |
           set -euo pipefail
           trap 'rc=$?; echo "::error::Build/package step failed at line $LINENO (exit=$rc)"' ERR

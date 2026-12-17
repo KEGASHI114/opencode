@@ -6,12 +6,13 @@
 
 - **硬件与系统**：麒麟 9000C 等 `aarch64 / arm64` 电脑，银河麒麟桌面版 V10 SP1（`glibc >= 2.31`）。
 - **基础安装包**：`qujiang-ich-assistant-<版本>-linux-arm64.deb`（备用免安装包：`.AppImage`）。
-- **可选依赖**（建议联网安装，用于 Word 生成与 PDF/PNG 预览）：
+- **可选依赖**（建议联网安装，用于 Word 生成与 PDF/PNG 预览；Ubuntu 20.04 / 银河麒麟 V10 软件源不含 `python3-docx`，需通过 `pip3` 安装）：
   ```bash
   sudo apt-get update
-  sudo apt-get install -y python3 python3-docx python3-pil libreoffice-writer poppler-utils
+  sudo apt-get install -y python3 python3-pip python3-lxml python3-pil libxkbcommon-x11-0 libreoffice-writer poppler-utils
+  sudo pip3 install -i https://pypi.tuna.tsinghua.edu.cn/simple "python-docx>=1.1.0,<2.0"
   ```
-- **推荐字体**：系统如缺少宋体，请按馆内合规方式安装宋体字体（`SimSun`）或 `fonts-noto-cjk`，确保 LibreOffice 预览分页与 Word 一致。
+- **推荐字体**：系统如缺少宋体，请按馆内合规方式安装宋体字体（`SimSun`）；仅装 `fonts-noto-cjk` 时 LibreOffice 会回退到行高略大的 `Noto Sans CJK SC`，预览时可能把第 1 页表格末行挤到第 2 页（在已装宋体的 WPS / Word 中仍为 2 页）。
 
 ## 2. 一键安装（离线包 + .deb）
 
@@ -44,7 +45,7 @@ sudo bash install-kylin.sh \
      ```bash
      RUNE_CPU_FIRST=only qj-ich
      ```
-2. 在应用内输入斜杠命令 `/ich`（或从右侧面板 `+` 号打开 **「非遗工作台」**）。
+2. 首次登录（尚未开始对话时）请点击左上角设置图标进入 **「非遗中心账号」**，或直接输入斜杠命令 `/ich`（尚未发起对话时会自动跳转至「非遗中心账号」设置页；发起任意对话后输入 `/ich` 可在右侧展开 **「非遗工作台」** 面板）。
 3. 在「中心账号与同步」区域填入管理员提供的用户名与临时密码（中心 Hub 地址已由私有数据包自动预填），点击 **登录**。
 4. **首次登录强制改密**：输入临时密码及至少 8 位新密码并保存。修改成功后将自动同步个人子 API Key（保存于 `~/.config/qj-ich/api_key.txt`，权限 `0600`）与最新模型清单。
 5. 也可在终端手动执行登录与同步：
@@ -67,10 +68,10 @@ sudo bash install-kylin.sh \
 
 | 入口 | 对应智能体 | 默认模型档位 | 用途 |
 | --- | --- | --- | --- |
-| **填写活动材料** | `activity-doc` | `ich/writer` | 扫描活动文件夹图片与文档，先追问缺失字段，再按标准格式生成 2 页活动记录与方案（默认 `overwrite=false`，不覆写已有成稿）。 |
-| **写宣传推文** | `publicity` | `ich/writer` | 基于活动素材与馆内名录输出公众号推文、新闻通稿或活动预告（只读，含 3 个备选标题与发布前隐私核对清单）。 |
-| **查非遗名录** | `archive` | `ich/fast` | 只读检索馆内 1–10 批非遗名录与街区档案 SQLite FTS5 索引，逐条附带 `[出处：文件名 · 批次 · 位置]`。 |
-| **校对已有文档** | `reviewer` | `ich/writer` | 只读核查已有活动 `.docx` 的字体字号、6/7 项编号、图片比例、跨页一致性与隐私合规。 |
+| **填写活动材料** | `活动材料专员` | `ich/writer` | 扫描活动文件夹图片与文档，先追问缺失字段，再按标准格式生成 2 页活动记录与方案（默认 `overwrite=false`，不覆写已有成稿）。 |
+| **写宣传推文** | `宣传文案专员` | `ich/writer` | 基于活动素材与馆内名录输出公众号推文、新闻通稿或活动预告（只读，含 3 个备选标题与发布前隐私核对清单）。 |
+| **查非遗名录** | `名录台账助手` | `ich/fast` | 只读检索馆内 1–10 批非遗名录与街区档案 SQLite FTS5 索引，逐条附带 `[出处：文件名 · 批次 · 位置]`。 |
+| **校对已有文档** | `材料校对员` | `ich/writer` | 只读核查已有活动 `.docx` 的字体字号、6/7 项编号、图片比例、跨页一致性与隐私合规。 |
 
 ## 5. 模型档位与隐私边界
 
@@ -90,11 +91,11 @@ sudo bash install-kylin.sh \
 
 ## 7. 常见问题
 
-- **Q：双击图标没反应或白屏？**
-  使用 **「衢江非遗助手（兼容渲染模式）」**，或在终端执行 `RUNE_CPU_FIRST=only qj-ich` 查看日志。
+- **Q：双击图标没反应、白屏，或提示 `libxkbcommon-x11.so.0 could not be loaded`？**
+  先安装 X11 键盘依赖 `sudo apt-get install -y libxkbcommon-x11-0`；若仍遇到黑屏/花屏，请改用 **「衢江非遗助手（兼容渲染模式）」**，或在终端执行 `RUNE_CPU_FIRST=only qj-ich` 查看日志。
 - **Q：提示缺少 `python-docx` 或 `Pillow`？**
-  安装 `sudo apt-get install -y python3-docx python3-pil`，或运行 `pip3 install -r /opt/qj-ich/mcp/docx-tools/requirements.txt`。
-- **Q：活动记录第 2 页溢出成 3 页？**
-  确认系统已安装宋体字体，并检查「活动背景」「活动内容及流程」是否过长；可让 `reviewer` 或 `activity-doc` 精简后重新生成。
+  先安装系统依赖 `sudo apt-get install -y python3-pip python3-lxml python3-pil`，再用清华源安装 `python-docx`：`sudo pip3 install -i https://pypi.tuna.tsinghua.edu.cn/simple "python-docx>=1.1.0,<2.0"`（也可使用 `-r /opt/qj-ich/mcp/docx-tools/requirements.txt`）。
+- **Q：活动记录预览时第 1 页末行溢出成 3 页？**
+  确认系统已安装宋体字体（`SimSun`；缺少宋体时 LibreOffice 回退到 `Noto Sans CJK SC` 会导致行高偏大），并检查「活动简介」「活动背景」「活动内容及流程」是否过长；可让 `材料校对员` 或 `活动材料专员` 精简后重新生成。
 - **Q：提示「当前用户不能修改 `/etc/qj-ich/opencode.json`」或角色变更未生效？**
   `/etc/qj-ich` 由 root 持有以防止普通账号越权；若调整了同事的离线角色（如 `readonly` → `editor`），请由管理员重新运行 `sudo bash install-kylin.sh --role <新角色>`。模型档位与个人子 Key 则由普通用户点击 **「刷新中心清单」** 写入 `~/.config/qj-ich/` 自动生效。
