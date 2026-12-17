@@ -23,11 +23,12 @@ use crate::prefs::named_enum;
 
 named_enum! {
     /// Desktop's colour scheme preference (`appearance`).
+    // [QJ-ICH] Default to Light mode (`素宣青瓷 · 印泥朱`) on first launch; users can still switch in Settings.
     Scheme {
         System => "system", "theme.scheme.system",
         Light => "light", "theme.scheme.light",
         Dark => "dark", "theme.scheme.dark",
-    } default_str System
+    } default_str Light
 }
 
 impl Scheme {

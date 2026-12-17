@@ -23,7 +23,7 @@ const NAV_FADE: rune::Anim = opencode_ui::style::INSTANT;
 
 /// `RootSettings`'s groups: client preferences, server pages, plugin pages and about.
 pub fn groups(s: &dyn SettingsHost) -> Vec<Vec<Page>> {
-    let client = vec![Page::General, Page::Appearance, Page::Notifications, Page::Shortcuts];
+    let mut client = vec![Page::General, Page::Appearance, Page::Notifications, Page::Shortcuts];
     let mut server = vec![Page::Providers, Page::Models];
     if s.settings().model_roles() {
         server.push(Page::Roles);
@@ -35,7 +35,10 @@ pub fn groups(s: &dyn SettingsHost) -> Vec<Vec<Page>> {
     let mut plugins = Vec::new();
     let mut last = Vec::new();
     for p in s.plugin_pages() {
-        if p.in_about_group {
+        if p.id.starts_with("qj-ich.") {
+            // [QJ-ICH] Pin the ICH Hub account page at the top of Settings for easy onboarding.
+            client.insert(0, Page::Plugin(p.id));
+        } else if p.in_about_group {
             last.push(Page::Plugin(p.id));
         } else if p.in_server_group {
             server.push(Page::Plugin(p.id));

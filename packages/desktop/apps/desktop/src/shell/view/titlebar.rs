@@ -164,6 +164,9 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     let fits = full_strip_w(visible_indices.len()) + sections.breaks.len() as f32 * 7.0;
     let viewport = cx.layout_with(STRIP, move |r| (r[2] < fits).then_some(r[2])).flatten();
     let strip = super::tab_strip::tab_strip_filtered(s, p, STRIP, TabOrientation::Horizontal, viewport, Some(new_button(p)), &visible_indices, sections);
+    let (win_w, _) = cx.window_size();
+    let wide_brand = win_w == 0.0 || win_w >= 960.0;
+    let bar = bar.leading(super::brand::titlebar_brand(p, wide_brand)); // [QJ-ICH]
     let bar = bar.leading(nav);
     let mut bar = match pinned_bar {
         Some(pins) => bar.leading(pins),

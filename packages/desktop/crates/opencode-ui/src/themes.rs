@@ -187,8 +187,10 @@ fn desktop() -> &'static [Arc<Info>] {
             rest = after;
         }
         let asset = |json| Tokens::Asset { json, read: RwLock::new(None) };
+        // [QJ-ICH] Read default theme display name from themes.json (`衢江非遗 · 素宣朱印`) instead of hardcoded "OpenCode".
+        let default_name = list.iter().find(|(h, _)| h.id == DEFAULT).map_or_else(|| "衢江非遗 · 素宣朱印".to_owned(), |(h, _)| h.name.clone());
         let default = list.iter().find(|(h, _)| h.id == DEFAULT).map_or_else(|| Tokens::Given(Default::default()), |(_, json)| asset(*json));
-        std::iter::once(Arc::new(Info { id: DEFAULT.into(), name: "OpenCode".into(), plugin_owned: false, tokens: default }))
+        std::iter::once(Arc::new(Info { id: DEFAULT.into(), name: default_name, plugin_owned: false, tokens: default }))
             .chain(list.into_iter().filter(|(h, _)| h.id != DEFAULT).map(|(h, json)| Arc::new(Info { id: h.id, name: h.name, plugin_owned: false, tokens: asset(json) })))
             .collect()
     })

@@ -8,36 +8,48 @@ const ui = require("@opencode/ui");
 const SYNC_SCRIPT = "/opt/qj-ich/client/hub_sync.py";
 const PYTHON_BIN = "python3";
 
-const H2 = Object.freeze({ size: 13, weight: "semibold", lineHeight: 18, color: "text-chrome" });
+const H2 = Object.freeze({ size: 13, weight: "semibold", lineHeight: 18, color: "text-strong" });
 const BODY = Object.freeze({ size: 12, lineHeight: 18, color: "text-muted", wrap: true });
 const LABEL = Object.freeze({ size: 11, lineHeight: 16, color: "text-muted" });
-const CARD = Object.freeze({ w: "full", pad: 10, gap: 6, radius: 8, fill: "surface-3" });
+const CARD = Object.freeze({ w: "full", pad: 12, gap: 8, radius: 10, fill: "surface-1", border: "border-base", borderWidth: 1 });
 
 const QUICK_TASKS = [
     {
         id: "activity",
+        tag: "活动档案",
+        tone: "accent",
         title: "填写活动材料",
+        short: "补齐现场与签到信息，生成活动记录与方案",
         desc: "检查当前活动文件夹，补齐信息后生成活动记录与方案（宋体、不覆写原稿）。",
         profile: "writer",
         prompt: "请以「活动材料专员」身份检查当前文件夹的照片和文档，先列出待确认字段，再生成活动记录与活动方案 .docx。",
     },
     {
         id: "publicity",
+        tag: "宣传撰稿",
+        tone: "status-warning",
         title: "写宣传推文",
+        short: "结合素材与非遗名录，撰写推文、通稿或预告",
         desc: "基于活动素材与馆内非遗名录，撰写公众号推文、新闻通稿或活动预告。",
         profile: "writer",
         prompt: "请以「宣传文案专员」身份，先查看当前文件夹素材并检索馆内名录核对出处，撰写一篇公众号推文（附 3 个备选标题与发布前核对清单）。",
     },
     {
         id: "archive",
+        tag: "名录检索",
+        tone: "status-info",
         title: "查非遗名录",
+        short: "只读检索 1–10 批非遗名录，逐条标注出处",
         desc: "只读检索 1–10 批非遗名录与街区档案索引，回答问题并逐条标注出处。",
         profile: "fast",
         prompt: "请以「名录台账助手」身份检索馆内非遗名录，回答以下问题并逐条标注 [出处：文件名 · 批次 · 位置]：",
     },
     {
         id: "review",
+        tag: "成稿校对",
+        tone: "status-success",
         title: "校对已有文档",
+        short: "核查字体、编号、图片比例与隐私合规",
         desc: "只读核查活动 Word 字体、编号、图片比例、跨页一致与隐私合规。",
         profile: "writer",
         prompt: "请以「材料校对员」身份以只读模式校对当前文件夹中的活动 .docx 成稿，输出格式、事实与隐私核查报告，不要修改原文件。",
@@ -75,8 +87,15 @@ module.exports = plugin.defineWindow((ctx) => {
         missingScript: false,
     };
 
+    let titlebarItem = null;
+
     function redraw() {
         changed.Fire();
+        if (titlebarItem) {
+            try {
+                titlebarItem.Refresh();
+            } catch (_) {}
+        }
     }
 
     async function runSyncCli(args, stdinObj) {
@@ -241,7 +260,8 @@ module.exports = plugin.defineWindow((ctx) => {
         }
         try {
             Composer.SetModel("ich", profileId);
-            Toast.Success(`已切换档位：ich/${profileId}`);
+            const matched = PROFILES.find((p) => p.id === profileId);
+            Toast.Success(`已切换模型档位：${matched ? matched.label : profileId}`);
         } catch (err) {
             Toast.Error("切换档位失败（请先同步中心清单）", String(err));
         }
@@ -311,10 +331,16 @@ module.exports = plugin.defineWindow((ctx) => {
             }
         } else {
             nodes.push(
-                ui.text(I18n.T("status.signedOut"), BODY, { key: `${prefix}-out` }),
-                ui.field({ key: `${prefix}-url`, editor: hubUrlEd, placeholder: "中心 Hub 地址（https://.../ich-hub）", size: "small" }),
-                ui.field({ key: `${prefix}-usr`, editor: userEd, placeholder: "用户名", size: "small" }),
-                ui.field({ key: `${prefix}-pwd`, editor: passEd, placeholder: "密码", secure: true, size: "small" }),
+                ui.row({ key: `${prefix}-out-row`, align: "center", gap: 6 }, [
+                    ui.col({ w: 6, h: 6, radius: 3, fill: "status-warning" }, []),
+                    ui.text(I18n.T("status.signedOut"), BODY, { key: `${prefix}-out` }),
+                ]),
+                ui.text("中心服务地址", LABEL, { key: `${prefix}-url-lbl` }),
+                ui.field({ key: `${prefix}-url`, editor: hubUrlEd, placeholder: "https://.../ich-hub", size: "small" }),
+                ui.text("用户名", LABEL, { key: `${prefix}-usr-lbl` }),
+                ui.field({ key: `${prefix}-usr`, editor: userEd, placeholder: "请输入馆内分配的用户名", size: "small" }),
+                ui.text("密码", LABEL, { key: `${prefix}-pwd-lbl` }),
+                ui.field({ key: `${prefix}-pwd`, editor: passEd, placeholder: "请输入密码", secure: true, size: "small" }),
                 ui.row({ key: `${prefix}-lacts`, gap: 6, wrap: true }, [
                     ui.button({
                         key: `${prefix}-login`,
@@ -396,11 +422,165 @@ module.exports = plugin.defineWindow((ctx) => {
         });
     }
 
+    function renderDraftCard(t) {
+        return ui.row(
+            {
+                key: `draft-task-${t.id}`,
+                grow: 1,
+                shrink: true,
+                minW: 0,
+                pad: 12,
+                gap: 10,
+                radius: 10,
+                fill: "surface-1",
+                hover: "surface-hover",
+                press: "surface-selected",
+                border: "border-base",
+                borderWidth: 1,
+                align: "center",
+                focusable: true,
+                onPress: () => launchTask(t),
+            },
+            [
+                ui.col({ w: 3, h: 34, radius: 2, fill: t.tone }, []),
+                ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
+                    ui.row({ align: "center", gap: 6 }, [
+                        ui.text(t.title, { size: 13.5, weight: "semibold", lineHeight: 19, color: "text-strong" }),
+                        ui.text(t.tag, { size: 10.5, lineHeight: 15, color: "text-faint" }),
+                    ]),
+                    ui.text(t.short, { size: 12, lineHeight: 17, color: "text-muted", wrap: true }),
+                ]),
+                ui.text("→", { size: 13, lineHeight: 18, color: "text-faint" }),
+            ]
+        );
+    }
+
+    function renderDraftStatus() {
+        if (state.missingScript) {
+            return null;
+        }
+        const st = state.status;
+        if (st && st.logged_in && st.user) {
+            const u = st.user;
+            return ui.row(
+                {
+                    key: "draft-status-in",
+                    w: "full",
+                    pad: 9,
+                    gap: 8,
+                    radius: 8,
+                    fill: "surface-1",
+                    border: "border-weak",
+                    borderWidth: 1,
+                    align: "center",
+                },
+                [
+                    ui.col({ w: 6, h: 6, radius: 3, fill: "status-success" }, []),
+                    ui.col({ grow: 1, shrink: true, minW: 0 }, [
+                        ui.text(
+                            `已登录：${u.display_name || u.username} · 清单 v${st.manifest_version ?? "-"}`,
+                            { size: 12, lineHeight: 17, color: "text-muted", wrap: true }
+                        ),
+                    ]),
+                    ui.button({
+                        key: "draft-sync-btn",
+                        text: I18n.T("btn.sync"),
+                        variant: "ghost",
+                        size: "small",
+                        disabled: state.busy,
+                        onPress: () => task.spawn(() => doSync(false)),
+                    }),
+                    ui.button({
+                        key: "draft-acct-btn",
+                        text: I18n.T("btn.accountSettings"),
+                        variant: "ghost",
+                        size: "small",
+                        onPress: () => Layout.OpenSettings("account"),
+                    }),
+                ]
+            );
+        }
+        return ui.row(
+            {
+                key: "draft-status-out",
+                w: "full",
+                pad: 9,
+                gap: 8,
+                radius: 8,
+                fill: "surface-1",
+                border: "border-weak",
+                borderWidth: 1,
+                align: "center",
+            },
+            [
+                ui.col({ w: 6, h: 6, radius: 3, fill: "status-warning" }, []),
+                ui.col({ grow: 1, shrink: true, minW: 0 }, [
+                    ui.text(I18n.T("status.signedOutHint"), { size: 12, lineHeight: 17, color: "text-muted", wrap: true }),
+                ]),
+                ui.button({
+                    key: "draft-login-btn",
+                    text: I18n.T("btn.signInFull"),
+                    variant: "outline",
+                    size: "small",
+                    onPress: () => Layout.OpenSettings("account"),
+                }),
+            ]
+        );
+    }
+
+    function renderDraftQuickTasks(view) {
+        const narrow = Boolean(Layout.Narrow());
+        const ver = `${changed.Version()}:${state.busy}:${narrow}:${I18n.Locale().id}`;
+        return view.Memo("qj-ich-draft-tasks", ver, () => {
+            const grid = narrow
+                ? ui.col({ key: "draft-grid-col", w: "full", gap: 8 }, QUICK_TASKS.map(renderDraftCard))
+                : ui.col({ key: "draft-grid", w: "full", gap: 10 }, [
+                      ui.row({ key: "draft-row-0", w: "full", gap: 10 }, [
+                          renderDraftCard(QUICK_TASKS[0]),
+                          renderDraftCard(QUICK_TASKS[1]),
+                      ]),
+                      ui.row({ key: "draft-row-1", w: "full", gap: 10 }, [
+                          renderDraftCard(QUICK_TASKS[2]),
+                          renderDraftCard(QUICK_TASKS[3]),
+                      ]),
+                  ]);
+            const bar = renderDraftStatus();
+            const items = [grid];
+            if (bar) {
+                items.push(bar);
+            }
+            return ui.col({ key: "draft-ich-wrap", w: "full", gap: 10 }, items);
+        });
+    }
+
+    ctx.AddSlot({
+        id: "draft-quick-tasks",
+        at: "new-session.composer.after",
+        order: 1,
+        render: (view) => renderDraftQuickTasks(view),
+    });
+
+    titlebarItem = ctx.AddTitlebarItem({
+        id: "workbench-btn",
+        show() {
+            const st = state.status;
+            const signedIn = Boolean(st && st.logged_in && st.user);
+            return {
+                label: signedIn ? I18n.T("panel.title") : I18n.T("btn.signInShort"),
+                title: I18n.T("titlebar.tooltip"),
+                icon: signedIn ? "workbench" : "account",
+            };
+        },
+        run() {
+            openWorkbench();
+        },
+    });
+
     ctx.AddPanel({
         id: "workbench",
         title: I18n.T("panel.title"),
         description: I18n.T("panel.description"),
-        icon: "sparkles",
+        icon: "workbench",
         order: 5,
         width: 340,
         launcher: true,
@@ -414,9 +594,8 @@ module.exports = plugin.defineWindow((ctx) => {
             Layout.OpenPanel("workbench", { sessionId: routed.id });
         } else {
             // Session side panels require an active session; on the blank draft screen,
-            // fall back to the plugin's Settings page so users can sign in and test first.
+            // open the central account Settings page so staff can sign in right away.
             Layout.OpenSettings("account");
-            Toast.Info("当前尚未开始对话，已为您打开「非遗中心账号」设置页；发起对话后再输入 /ich 可展开右侧工作台。");
         }
         task.spawn(refreshStatus);
     }
@@ -425,13 +604,13 @@ module.exports = plugin.defineWindow((ctx) => {
         id: "account",
         title: I18n.T("settings.title"),
         description: I18n.T("settings.description"),
-        icon: "user",
+        icon: "account",
         render: (view) => {
             const ver = `${changed.Version()}:${state.busy}:${hubUrlEd.Version()}:${userEd.Version()}:${passEd.Version()}:${curPwEd.Version()}:${newPwEd.Version()}`;
             return view.Memo("qj-ich-settings", ver, () =>
                 ui.col({ key: "qj-ich-set-root", w: "full", gap: 12, pad: 4 }, [
                     renderAccountBlock("set"),
-                    ui.text("提示：完成登录并开始任意对话后，在输入框执行 /ich 可打开右侧「非遗工作台」快捷任务面板。", LABEL, { key: "set-tip" }),
+                    ui.text("提示：新建对话首屏即可直接点击快捷任务；进入对话后点击右上角「非遗工作台」或输入 /ich 可展开右侧工作台。", LABEL, { key: "set-tip" }),
                 ])
             );
         },

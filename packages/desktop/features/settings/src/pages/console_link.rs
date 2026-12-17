@@ -128,15 +128,9 @@ pub fn console_replaced<H: SettingsHost + 'static>(p: &Pal, key: String, name: &
 
 /// `.settings-extension-link`: underlined in `text-accent`, `text-accent-hover` under the pointer.
 pub(super) fn skills_link<H: SettingsHost + 'static>(p: &Pal, font: TextStyle) -> El {
-    let words = t!("settings.extensions.addSkills");
-    const URL: &str = "https://opencode.ai/docs/skills";
-    text(words)
-        .key("settings-extension-link")
-        .font(font)
-        .color(p.accent)
-        .spans(vec![Span::new(0, words.len()).underline(p.accent)])
-        .link(rune::Link::new(0..words.len(), URL).role("link").label(words).hover(rune::LinkPaint::new().color(p.accent_hover).underline(p.accent_hover)))
-        .on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx))
+    // [QJ-ICH] Omit upstream external skills documentation link.
+    let _ = (p, font);
+    rune::el().key("settings-extension-link").w(0.0).h(0.0)
 }
 
 /// Shared MCP row parts `(status_dot, name, override_badge, trailing)` for Extensions and Project Extensions.

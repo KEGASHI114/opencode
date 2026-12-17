@@ -16,6 +16,7 @@ use crate::palette::{Elevate as _, Pal, pal};
 use crate::{App, Route, TabStatus};
 use crate::pickers::Kind;
 
+pub(crate) mod brand; // [QJ-ICH]
 mod chrome;
 mod composer;
 mod draft;
@@ -47,6 +48,7 @@ pub(crate) mod tab_preview;
 mod titlebar;
 mod window_slots;
 
+pub(crate) use brand::brand_emblem; // [QJ-ICH]
 pub(crate) use chrome::*;
 pub(crate) use palette_sync::{WindowPalette, sync_window_palette};
 use regions::{

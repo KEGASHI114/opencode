@@ -78,8 +78,9 @@ pub(super) fn utility(p: &Pal, stacked: bool) -> El {
             s.toggle_settings(tx);
         }
     });
-    let help = nav_row(p, "home-help", &ic::HELP, t!("sidebar.help")).on_press(|_: &mut App, tx: &mut Tx| {
-        crate::open_in::open_external(tx, "https://opencode.ai/desktop-feedback");
+    let help = nav_row(p, "home-help", &ic::HELP, t!("sidebar.help")).on_press(|s: &mut App, tx: &mut Tx| {
+        // [QJ-ICH] Open Settings › About instead of the upstream external feedback page.
+        s.open_settings_page(crate::settings::pages::Page::About, tx);
     });
     if stacked {
         return col()

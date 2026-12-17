@@ -1,9 +1,9 @@
 #:schema ../plugin.schema.json
 id = "qj-ich"
-name = "QJ-ICH Workbench"
+name = "衢江非遗工作台"
 version = "0.1.0"
 contract = "1.14"
-description = "Qujiang ICH Museum workbench panel: quick task cards, Hub account sign-in, model profile sync, and connectivity check."
+description = "衢江区非遗馆智能平台内置工作台：首屏快捷任务卡、中心账号登录、模型档位切换与连通性测试。"
 entry = "init.js"
 os = ["linux", "windows", "macos"]
 capabilities = ["process", "network", "server-write"]

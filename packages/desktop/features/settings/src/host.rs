@@ -216,6 +216,10 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn about_info(&self) -> AboutInfo {
         AboutInfo::default()
     }
+    /// [QJ-ICH] Optional circular brand emblem rendered by the desktop host on Settings › About.
+    fn brand_emblem(&self, _size: f32) -> Option<El> {
+        None
+    }
     /// Optional host-provided random value in `[0, 1)` so About's wordmark can share a seeded
     /// proof-run RNG stream; `None` uses the crate's local xorshift64* stream.
     fn about_random_unit(&self, _seed: u64) -> Option<f64> {

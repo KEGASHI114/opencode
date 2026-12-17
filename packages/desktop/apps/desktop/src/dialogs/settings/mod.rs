@@ -266,6 +266,11 @@ impl SettingsHost for App {
         }
     }
 
+    fn brand_emblem(&self, size: f32) -> Option<El> {
+        // [QJ-ICH] Provide embedded circular ICH emblem to Settings › About.
+        Some(crate::view::brand_emblem(size))
+    }
+
     fn on_wordmark_tick(&mut self, now: f64, letters: &str) {
         trace_about_wordmark(now, letters);
     }

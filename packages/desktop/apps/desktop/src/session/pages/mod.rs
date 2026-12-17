@@ -9,7 +9,7 @@ use rune::time::Instant;
 use opencode_kit::{client::Server, model::{Message, WireMessagePage}};
 use rune::Waker;
 
-const STILL_TRYING: &str = "OpenCode isn't answering. Still trying.";
+const STILL_TRYING: &str = "本地服务暂未响应，正在重试…"; // [QJ-ICH]
 #[cfg(not(target_arch = "wasm32"))]
 const ENTRIES: usize = 6;
 #[cfg(target_arch = "wasm32")]

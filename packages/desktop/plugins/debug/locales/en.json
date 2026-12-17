@@ -40,7 +40,7 @@
   "memory.env": "ENV",
   "memory.label": "MEMLOG",
   "memory.tip": "Memory diagnostics: log app memory to the desktop logs every 30 seconds. Stays on across restarts until turned off; the bar stays open while it runs.",
-  "memory.tipEnv": "Memory diagnostics are on for this launch: OPENCODE_DESKTOP_MEMORY_LOG is set.",
+  "memory.tipEnv": "Memory diagnostics are on for this launch: Qujiang ICH Platform_DESKTOP_MEMORY_LOG is set.",
   "motion.close": "Close Knobs",
   "motion.enabled": "Enabled",
   "motion.focus": "Focus",

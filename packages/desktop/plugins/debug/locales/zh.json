@@ -26,7 +26,7 @@
   "memory.env": "ENV",
   "memory.label": "MEMLOG",
   "memory.tip": "内存诊断：每 30 秒将应用内存记录到桌面日志。重启后仍保持开启，直到手动关闭；运行期间调试栏保持打开。",
-  "memory.tipEnv": "本次启动已开启内存诊断：已设置 OPENCODE_DESKTOP_MEMORY_LOG。",
+  "memory.tipEnv": "本次启动已开启内存诊断：已设置 衢江区非遗馆智能平台_DESKTOP_MEMORY_LOG。",
   "motion.close": "关闭调节旋钮",
   "motion.enabled": "已启用",
   "motion.focus": "聚焦",

@@ -9,7 +9,7 @@
   },
   "providers": {
     "basalt": {
-      "name": "Local Basalt (Private)",
+      "name": "馆内本地模型",
       "package": "@opencode/ai/providers/openai-compatible",
       "privacy_tier": "private",
       "settings": {
@@ -19,7 +19,7 @@
       },
       "models": {
         "qwen4-35b-a3b": {
-          "name": "Qwen4 35B-A3B (Default)",
+          "name": "Qwen4-35B（本地）",
           "capabilities": {
             "tools": true,
             "temperature": true,

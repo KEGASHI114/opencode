@@ -1,3 +1,5 @@
+#![allow(dead_code, unused_imports)] // [QJ-ICH] Upstream OpenCode/Anomaly wordmark assets replaced by ICH emblem.
+
 //! Settings › About (`settings/about/about.tsx`): the version (pressing it copies it), the
 //! licence, the wordmark, the credits with the count of other contributors, where it was first
 //! published and illustrated, the site, the trademark, the typefaces, the third-party notices,
@@ -93,14 +95,8 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .on_press(move |s: &mut H, tx: &mut Tx| copy_version(s, &copy, tx))
         .child(text(label).font(BODY).color(p.muted).group_color(p.text));
     let link_hover = LinkPaint::new().color(p.text).underline(p.text);
-    let site_words = t!("settings.about.website");
-    let site = text(site_words)
-        .key("settings-about-site")
-        .dir(rune::Direction::Ltr)
-        .font(BODY)
-        .color(p.faint)
-        .link(Link::new(0..site_words.len(), "https://opencode.ai").role("link").label(site_words).hover(link_hover))
-        .on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx));
+    // [QJ-ICH] Omit upstream website link on Settings › About.
+    let site = el();
     let notices_words = t!("settings.about.notices.title");
     let notices = text(notices_words)
         .key("settings-about-notices")
@@ -112,6 +108,8 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
 }
 
 fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, version_button: El, site: El, notices: El) -> El {
+    // [QJ-ICH] Dignified museum About page; keeps MIT third-party notices accessible via `notices`.
+    let _ = (others, site);
     let line = |key: &str, words: &str, faint: bool| {
         text(words.to_owned())
             .key(key.to_owned())
@@ -120,70 +118,75 @@ fn build_about_page<H: SettingsHost + 'static>(s: &H, p: &Pal, others: u32, vers
             .wrap()
             .align(rune::Align::Center)
     };
-    let others_label = opencode_i18n::plural!("settings.about.otherContributor", others);
-    let mut writers: Vec<String> = WRITERS.iter().map(|w| (*w).to_owned()).collect();
-    writers.push(others_label.clone());
-    let mut writer_links: Vec<(String, String)> = WRITERS.iter().map(|w| ((*w).to_owned(), profile(w))).collect();
-    writer_links.push((others_label, "https://github.com/anomalyco/opencode/graphs/contributors".to_owned()));
-    let illustrator_links: Vec<(String, String)> = ILLUSTRATORS.iter().map(|w| ((*w).to_owned(), profile(w))).collect();
-    let ink = p.muted;
-    let (stem, weak) = (ink.alpha(ink.a * 0.2), ink.alpha(ink.a * 0.2 * 0.3));
-    let wordmark = wordmark(&s.settings_pages().wordmark.letters, 178.0 / 234.0, stem, weak).key("settings-about-wordmark");
-    let clipped = |key: &str, glyph: rune::IconSource, w: f32, h: f32| el().key(key.to_owned()).size(w, h).clip_soft(0.0).child(icon(glyph, w));
-    #[cfg(not(target_arch = "wasm32"))]
-    let brush = Some(clipped("settings-about-anomaly-brush", (&BRUSH).into(), 126.72, 48.384));
-    #[cfg(target_arch = "wasm32")]
-    let brush = brush_web::icon_for(s.waker()).map(|ic| clipped("settings-about-anomaly-brush", ic.into(), 126.72, 48.384));
+    let cinnabar = rune::color::hex(if p.dark { "#b83232" } else { "#8d1414" }).unwrap_or(p.accent);
+    let bronze = rune::color::hex(if p.dark { "#d8b982" } else { "#9a7b3e" }).unwrap_or(p.warning);
+    let emblem = s.brand_emblem(72.0).map(|img| {
+        el().key("settings-about-emblem")
+            .padding(4.0)
+            .radius(42.0)
+            .center()
+            .fill(p.layer1)
+            .border(1.0, bronze.alpha(if p.dark { 0.44 } else { 0.40 }))
+            .border_layout()
+            .child(
+                el().padding(2.0)
+                    .radius(38.0)
+                    .center()
+                    .border(1.0, cinnabar.alpha(if p.dark { 0.28 } else { 0.18 }))
+                    .border_layout()
+                    .child(img),
+            )
+    });
+    let divider = row()
+        .key("settings-about-rule")
+        .gap(8.0)
+        .center_y()
+        .justify_center()
+        .child(el().size(48.0, 1.0).fill(bronze.alpha(0.45)))
+        .child(el().size(4.0, 4.0).radius(2.0).fill(cinnabar.alpha(0.75)))
+        .child(el().size(48.0, 1.0).fill(bronze.alpha(0.45)));
     let content = col()
         .key("settings-about-content")
         .w_full()
-        .max_w(560.0)
-        .min_h(462.0)
-        .pt(80.0)
-        .pb(80.0)
-        .gap(24.0)
+        .max_w(520.0)
+        .min_h(420.0)
+        .pt(68.0)
+        .pb(72.0)
+        .gap(20.0)
         .items_center()
-        .child(col().key("settings-about-intro").items_center().gap(14.0).child(version_button).child(line("license", t!("settings.about.license"), false)))
-        .child(wordmark)
+        .children(emblem)
         .child(
             col()
-                .key("settings-about-credits")
-                .w_full()
+                .key("settings-about-intro")
                 .items_center()
-                .gap(16.0)
-                .child(credit_line::<H>(p, "writers", t!("settings.about.writtenByNames", names = opencode_i18n::list(&writers)), &writer_links))
-                .child(credit_line::<H>(p, "illustrators", t!("settings.about.illustratedByNames", names = opencode_i18n::list(&ILLUSTRATORS)), &illustrator_links)),
+                .gap(8.0)
+                .child(
+                    text("衢江区非遗馆智能平台")
+                        .font(TextStyle::new(22.0, 600.0).lh(30.0).tracking(2.5))
+                        .color(p.text)
+                        .align(rune::Align::Center),
+                )
+                .child(version_button),
         )
-        .child(
-            col()
-                .w_full()
-                .items_center()
-                .gap(16.0)
-                .child(line("published", t!("settings.about.firstPublished"), false))
-                .child(line("illustrated", t!("settings.about.firstIllustrated"), false)),
-        )
-        .child(site)
+        .child(divider)
         .child(
             col()
                 .key("settings-about-details")
                 .w_full()
                 .items_center()
-                .gap(16.0)
-                .child(line("description", t!("settings.about.description"), false))
-                .child(line("trademark", t!("settings.about.trademark"), false))
-                .child(line("typeset", t!("settings.about.typeset"), false))
+                .gap(12.0)
+                .child(line("description", "衢江区非物质文化遗产馆内部智能办公与档案辅助平台", false))
+                .child(line("scope", "用于活动记录与方案整理、宣传文案撰稿、非遗名录检索及文档质检校对。", true))
+                .child(line("license", "基于开源项目（MIT 许可证）定制构建，仅限馆内授权使用。", true))
                 .child(notices),
         )
-        .child(line("tagline", t!("settings.about.tagline"), false))
-        .child(clipped("settings-about-legal", (&LEGAL).into(), 109.2, 19.2))
         .child(
             col()
                 .key("settings-about-copyright")
                 .w_full()
+                .mt(8.0)
                 .items_center()
-                .gap(12.0)
-                .child(line("copyright", t!("settings.about.copyright"), false))
-                .children(brush),
+                .child(line("copyright", "© 衢江区非物质文化遗产馆", true)),
         );
     col().key("settings-about").w_full().px(24.0).items_center().child(content)
 }

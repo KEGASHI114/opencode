@@ -1,3 +1,5 @@
+#![allow(dead_code, unused_imports)] // [QJ-ICH] Upstream OpenCode outline helpers replaced by ICH splash emblem.
+
 //! First-launch startup splash screen and outlined OpenCode wordmark draw animation.
 //!
 //! Official Electron references:
@@ -520,26 +522,15 @@ pub(super) fn view(s: &App, p: &Pal, cx: &Cx<App>, safe: [f32; 4], reduced_motio
 
     let c = super::chrome();
     let top_pad = c.top();
-    let (main, [mark_x, mark_y, mark_w, mark_h]) = wordmark_rect(s, cx, safe);
-
-    let stroke = p.icon_faint.alpha(p.icon_faint.a * 0.5);
-    let mark = (mark_w > 0.0 && mark_h > 0.0).then(|| {
-        // Match `main-content`'s `.paint_contained(main)` so fractional-DPI pixel snapping aligns
-        // the splash outline with `draft.rs` / `egg::view::wordmark` to 0 px.
+    let _ = (s, cx, safe);
+    // [QJ-ICH] Centered ICH emblem splash instead of the upstream OpenCode wordmark outline.
+    let mark = Some(
         el().key("first-launch-splash-stage")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .dir(Direction::Ltr)
-            .unmirrored()
-            .paint_contained(main)
-            .child(
-                canvas(wordmark_shape(stroke, progress))
-                    .key("first-launch-splash-mark")
-                    .absolute(mark_x, mark_y)
-                    .size(mark_w, mark_h)
-                    .dir(Direction::Ltr)
-                    .unmirrored(),
-            )
-    });
+            .center()
+            .child(super::brand::top_cinnabar_rule(p))
+            .child(super::brand::splash_hero(p, progress)),
+    );
 
     let mut overlay = el()
         .key("first-launch-splash")

@@ -20,10 +20,10 @@ PROVIDER_EXTRA_KEYS = frozenset({"privacy_tier"})
 MODEL_EXTRA_KEYS = frozenset({"privacy_tier", "notes"})
 
 PROFILE_LABELS = {
-    "default": "ICH Default Profile",
-    "vision": "ICH Vision Profile (Private)",
-    "writer": "ICH Writer Profile",
-    "fast": "ICH Fast Profile",
+    "default": "默认档位",
+    "vision": "识图档位（私有）",
+    "writer": "撰稿档位",
+    "fast": "快速档位",
 }
 
 # OpenCode v2 registers markdown agents under their frontmatter `name` field when present.
@@ -195,7 +195,7 @@ def _build_alias_model(
 
     entry: dict[str, Any] = {
         "modelID": target_model.get("modelID") or target_model_id,
-        "name": f"{PROFILE_LABELS.get(profile_name, profile_name)} -> {target_provider_id}/{target_model_id}",
+        "name": PROFILE_LABELS.get(profile_name, profile_name),
     }
     pkg = target_model.get("package") or target_provider.get("package")
     if pkg:
@@ -266,7 +266,7 @@ def compile_opencode_config(
             alias_settings[key] = copy.deepcopy(default_settings[key])
 
     providers_out[ALIAS_PROVIDER_ID] = {
-        "name": "ICH Model Profiles",
+        "name": "馆内模型档位",
         **({"settings": alias_settings} if alias_settings else {}),
         "models": alias_models,
     }

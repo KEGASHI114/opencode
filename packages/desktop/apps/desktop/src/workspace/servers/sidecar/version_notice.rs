@@ -82,7 +82,7 @@ fn same_adopted(a: &AdoptedService, b: &AdoptedService) -> bool {
 }
 
 /// Canonical internal error returned when a user-triggered restart finds no bundled CLI.
-pub(super) const ERR_NO_BUNDLED: &str = "No bundled OpenCode CLI is available to restart.";
+pub(super) const ERR_NO_BUNDLED: &str = "未找到内置本地服务程序，无法重启。"; // [QJ-ICH]
 
 /// Typed restart failure mapped onto localized toast descriptions at render time.
 #[derive(Clone, Debug, PartialEq, Eq)]

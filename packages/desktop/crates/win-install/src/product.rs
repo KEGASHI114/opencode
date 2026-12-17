@@ -12,8 +12,8 @@ pub const EXE: &str = "opencode-desktop.exe";
 /// The app's packaged library beside [`EXE`] (`apps/desktop-thin` + `apps/desktop-library`).
 pub const DLL: &str = "opencode-desktop.dll";
 /// Display publisher name shown in Apps & features and PE `CompanyName`.
-pub const PUBLISHER: &str = "OpenCode";
-pub const HOMEPAGE: &str = "https://opencode.ai";
+pub const PUBLISHER: &str = "衢江区非物质文化遗产馆"; // [QJ-ICH]
+pub const HOMEPAGE: &str = ""; // [QJ-ICH]
 /// The official scheme and channel app IDs from `packages/desktop/electron-builder.config.ts`.
 pub const OPENCODE_SCHEME: &str = "opencode";
 pub const STABLE_ID: &str = "ai.opencode.desktop";
@@ -36,12 +36,9 @@ pub fn side_by_side(channel: Option<&str>) -> Option<&'static str> {
 }
 
 /// The name a build of `channel` shows when its title isn't set.
-pub fn default_name(channel: Option<&str>) -> &'static str {
-    match side_by_side(channel) {
-        Some("stable") => "OpenCode",
-        Some(_) => "OpenCode (Rune) Beta",
-        None => "OpenCode Dev",
-    }
+pub fn default_name(_channel: Option<&str>) -> &'static str {
+    // [QJ-ICH] Unified Chinese platform title.
+    "衢江区非遗馆智能平台"
 }
 
 fn default_id(channel: Option<&str>) -> &'static str {

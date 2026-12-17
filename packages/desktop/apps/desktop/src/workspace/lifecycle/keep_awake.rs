@@ -30,7 +30,7 @@ mod imp {
     use super::KEEP_AWAKE;
     use crate::App;
 
-    const REASON: &str = "OpenCode active sessions";
+    const REASON: &str = "衢江区非遗馆智能平台活动会话"; // [QJ-ICH]
 
     /// Explicit lifecycle state machine for one window's system-only activity keep-awake lease.
     #[derive(Default)]

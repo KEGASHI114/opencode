@@ -21,7 +21,7 @@ use opencode_servers::sidecar::ConnectMode;
 
 /// Canonical internal error returned when no OpenCode CLI executable can be resolved.
 pub(super) const ERR_CLI_NOT_FOUND: &str =
-    "OpenCode CLI executable not found. Install OpenCode or run opencode serve --service.";
+    "未找到本地服务程序，请重新运行安装包部署。"; // [QJ-ICH]
 
 /// The first --version after an update can take several seconds while antivirus scans it
 /// (desktop-cli.ts:17).

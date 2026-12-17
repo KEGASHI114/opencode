@@ -295,12 +295,12 @@ fn build_general_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) 
 }
 
 #[inline(never)]
-fn general_page_frame(p: &Pal, general: El, timeline: El, plugins: Vec<El>, help_link: El) -> El {
+fn general_page_frame(p: &Pal, general: El, timeline: El, plugins: Vec<El>, help_link: Option<El>) -> El {
     let body = col().w_full().gap(32.0).child(general).child(timeline).children(plugins);
     page_with(
         p,
         "settings-general-page",
-        header_with(p, t!("settings.tab.preferences"), t!("settings.preferences.description"), Some(help_link)),
+        header_with(p, t!("settings.tab.preferences"), t!("settings.preferences.description"), help_link),
         body,
         true,
     )
@@ -327,7 +327,8 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     // background plugin updates (e.g. `plugin:updater`) rebuild only their own small card.
     let general = rune::region_with("settings-general-section", general_inputs, || build_general_section(s, p));
     let timeline = rune::region_with("settings-timeline-section", shared_inputs, || super::timeline::section(s, p));
-    general_page_frame(p, general, timeline, s.plugin_sections_for_page(p, "general"), help_feedback_link::<H>(p))
+    // [QJ-ICH] Omit upstream external feedback link in Preferences header.
+    general_page_frame(p, general, timeline, s.plugin_sections_for_page(p, "general"), None)
 }
 
 #[inline(never)]
@@ -361,6 +362,7 @@ fn help_feedback_link_face(p: &Pal) -> El {
 /// Official Preferences header link (`general.tsx:335-343`, `external-link.tsx:13`):
 /// `ExternalLink` adds `underline` which wins over `no-underline` in Tailwind v4 cascade, so the
 /// link rests underlined in `text-muted` and shifts to `text-base` on hover/focus.
+#[allow(dead_code)] // [QJ-ICH]
 #[inline(never)]
 fn help_feedback_link<H: SettingsHost + 'static>(p: &Pal) -> El {
     const URL: &str = "https://opencode.ai/desktop-feedback";
