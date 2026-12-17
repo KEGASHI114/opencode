@@ -377,7 +377,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.output:
         out_path = Path(args.output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(rendered, encoding="utf-8", newline="\n")
+        with out_path.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(rendered)
     else:
         sys.stdout.write(rendered)
     return 0

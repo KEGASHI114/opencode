@@ -182,3 +182,20 @@ def test_hub_sync_login_bootstrap_etag_and_logout(tmp_path: Path, monkeypatch: p
     hs.cmd_logout()
     assert hs.cmd_status()["logged_in"] is False
     assert not (cfg_dir / "api_key.txt").exists()
+
+
+def test_python38_compatibility_across_client_package():
+    """Guard against Python 3.9+/3.10+ syntax and Path.*_text newline kwarg on KylinOS V10 (Py 3.8)."""
+    import ast
+
+    for py_file in sorted(PKG_DIR.rglob("*.py")):
+        src = py_file.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(py_file), feature_version=(3, 8))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("write_text", "read_text")
+                and any(kw.arg == "newline" for kw in node.keywords)
+            ):
+                raise AssertionError(f"Python 3.10+ Path.{node.func.attr} newline kwarg in {py_file}:{node.lineno}")

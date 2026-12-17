@@ -312,7 +312,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.out:
         out_p = Path(args.out)
         out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(report, encoding="utf-8", newline="\n")
+        with out_p.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(report)
     return 0 if all(r["passed"] for r in results) else 1
 
 
