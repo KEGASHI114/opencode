@@ -6,7 +6,7 @@
 
 - **硬件与系统**：麒麟 9000C 等 `aarch64 / arm64` 电脑，银河麒麟桌面版 V10 SP1（`glibc >= 2.31`）。
 - **基础安装包**：`qujiang-ich-assistant-<版本>-linux-arm64.deb`（备用免安装包：`.AppImage`）。
-- **离线依赖**　请管理员准备适用于 Python 3.8.10、Linux ARM64 的应用专用环境。Word 生成需要 `python-docx 1.1.2`、`typing-extensions 4.13.2`、`lxml 6.0.2` 和 `Pillow 10.4.0`。从离线包安装时使用该环境的解释器和已验收的本地依赖目录，例如下方命令中的 `wheelhouse`。启动器、同步程序和三套 MCP 要使用同一个解释器。
+- **离线依赖**　请管理员准备适用于 Python 3.8.10、Linux ARM64 的应用专用环境。Word 生成需要 `python-docx 1.1.2`、`typing-extensions 4.13.2`、`lxml 5.4.0`（`aarch64` 预编译轮子，范围 `>=5.4.0,<6.1`）和 `Pillow 10.4.0`。私有离线包已内置对应 `wheelhouse`，也可从本地依赖目录执行：
   ```bash
   python3 -m pip install --no-index --find-links ./wheelhouse -r /opt/qj-ich/mcp/docx-tools/requirements.txt
   ```
