@@ -102,8 +102,8 @@ def _convert_docs_batch(doc_files: list[Path], cache_dir: Path) -> dict[Path, Pa
     to_convert: list[tuple[Path, Path]] = []
 
     for src in doc_files:
-        key = hashlib.sha1(f"{src.resolve()}|{src.stat().st_size}|{int(src.stat().st_mtime)}".encode("utf-8")).hexdigest()[:12]
-        dst = cache_dir / f"{src.stem}_{key}.docx"
+        key = _sha256_file(src)
+        dst = cache_dir / f"{key}.docx"
         if dst.is_file() and dst.stat().st_size > 0:
             result[src] = dst
         else:
@@ -272,6 +272,8 @@ def chunk_blocks(
     max_chars: int = 900,
 ) -> list[dict[str, str]]:
     """Group extracted blocks into cohesive chunks preserving heading context and locator ranges."""
+    if not 0 < target_chars <= max_chars:
+        raise ValueError("Expected 0 < target_chars <= max_chars")
     chunks: list[dict[str, str]] = []
     current_heading = ""
     buf: list[str] = []
@@ -299,10 +301,7 @@ def chunk_blocks(
         if kind == "heading":
             flush()
             current_heading = txt[:120]
-            first_loc = last_loc = loc
-            buf = [txt]
-            buf_len = len(txt)
-            continue
+
 
         if len(txt) > max_chars:
             flush()
@@ -328,7 +327,7 @@ def chunk_blocks(
     return chunks
 
 
-def _init_db(conn: sqlite3.Connection) -> None:
+def _init_db(conn: sqlite3.Connection) -> bool:
     conn.execute("PRAGMA journal_mode=DELETE")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(
@@ -361,6 +360,11 @@ def _init_db(conn: sqlite3.Connection) -> None:
         );
         CREATE INDEX idx_chunks_doc ON chunks(doc_id, chunk_index);
         CREATE INDEX idx_docs_batch ON documents(batch);
+        """
+    )
+    try:
+        conn.executescript(
+            """
         CREATE VIRTUAL TABLE chunks_fts USING fts5(
             tokens,
             heading,
@@ -371,8 +375,13 @@ def _init_db(conn: sqlite3.Connection) -> None:
         CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN
             INSERT INTO chunks_fts(rowid, tokens, heading) VALUES (new.id, new.tokens, new.heading);
         END;
-        """
-    )
+            """
+        )
+    except sqlite3.OperationalError as exc:
+        if "no such module: fts5" not in str(exc).lower():
+            raise
+        return False
+    return True
 
 
 def discover_inputs(inputs: list[Path], *, recursive: bool = False, include_globs: list[str] | None = None) -> list[tuple[Path, Path]]:
@@ -412,6 +421,8 @@ def build_catalog(
     target_chars: int = 500,
     max_chars: int = 900,
 ) -> dict[str, Any]:
+    if not 0 < target_chars <= max_chars:
+        raise ValueError("Expected 0 < target_chars <= max_chars")
     files = discover_inputs(inputs, recursive=recursive, include_globs=include_globs)
     if not files:
         raise ValueError("No supported catalog files (.docx, .doc, .txt, .md) found in inputs")
@@ -431,10 +442,10 @@ def build_catalog(
         total_chunks = 0
         total_pii = 0
         doc_summaries: list[dict[str, Any]] = []
-        used_names: dict[str, int] = {}
+        used_names: set[str] = set()
 
         try:
-            _init_db(conn)
+            has_fts = _init_db(conn)
             for base, fp in files:
                 ext = fp.suffix.lower()
                 if ext == ".doc":
@@ -444,30 +455,32 @@ def build_catalog(
                 else:
                     blocks, img_count = extract_text_blocks(fp)
 
-                chunks = chunk_blocks(blocks, target_chars=target_chars, max_chars=max_chars)
+                doc_pii = 0
+                title = fp.stem
                 rel = fp.relative_to(base).as_posix()
-                source_name = fp.name
-                if source_name in used_names:
-                    used_names[source_name] += 1
-                    source_name = f"{fp.stem}__{used_names[fp.name]}{fp.suffix}"
-                else:
-                    used_names[source_name] = 1
-
-                batch = detect_batch(fp.name)
-                category = detect_category(fp.name)
+                if do_redact_pii:
+                    title, _ = redact_pii(title)
+                    rel, doc_pii = redact_pii(rel)
+                    for block in blocks:
+                        block["text"], count = redact_pii(block["text"])
+                        doc_pii += count
+                chunks = chunk_blocks(blocks, target_chars=target_chars, max_chars=max_chars)
+                source_name = title + fp.suffix
+                version = 1
+                while source_name in used_names:
+                    version += 1
+                    source_name = f"{title}__{version}{fp.suffix}"
+                used_names.add(source_name)
+                batch = detect_batch(source_name)
+                category = detect_category(source_name)
                 digest = _sha256_file(fp)
                 size_bytes = fp.stat().st_size
 
-                doc_pii = 0
-                cleaned_chunks: list[tuple[str, str, str, str]] = []
+                cleaned_chunks = []
                 for ch in chunks:
                     content = ch["content"]
                     heading = ch["heading"]
-                    if do_redact_pii:
-                        content, c1 = redact_pii(content)
-                        heading, c2 = redact_pii(heading)
-                        doc_pii += c1 + c2
-                    tokens = tokenize_for_index(f"{fp.stem} {batch} {heading} {content}")
+                    tokens = tokenize_for_index(f"{title} {batch} {heading} {content}")
                     cleaned_chunks.append((heading, ch["locator"], content, tokens))
 
                 cur = conn.execute(
@@ -475,7 +488,7 @@ def build_catalog(
                     INSERT INTO documents(source_file, rel_path, batch, category, title, size_bytes, sha256, image_count, chunk_count, pii_masked_count)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (source_name, rel, batch, category, fp.stem, size_bytes, digest, img_count, len(cleaned_chunks), doc_pii),
+                    (source_name, rel, batch, category, title, size_bytes, digest, img_count, len(cleaned_chunks), doc_pii),
                 )
                 doc_id = cur.lastrowid
                 conn.executemany(
@@ -504,7 +517,8 @@ def build_catalog(
                 ("pii_masked_total", str(total_pii)),
             ]
             conn.executemany("INSERT INTO meta(key, value) VALUES (?, ?)", meta_rows)
-            conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')")
+            if has_fts:
+                conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')")
             conn.commit()
             conn.execute("VACUUM")
         except Exception:

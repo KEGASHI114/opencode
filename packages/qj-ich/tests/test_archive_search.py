@@ -185,3 +185,48 @@ def test_archive_mcp_stdio_handshake(tmp_path: Path):
     assert stats_body["meta"]["doc_count"] == "2"
     search_body = json.loads(lines[3]["result"]["content"][0]["text"])
     assert search_body["count"] >= 1
+
+
+def test_redaction_precedes_chunking_and_metadata(tmp_path):
+    phone = "138" + "1234" + "5678"
+    src = tmp_path / ("资料" + phone)
+    src.mkdir()
+    (src / ("示例" + phone + ".md")).write_text("# " + "题" * 115 + phone + "\n\n" + "文" * 896 + phone, encoding="utf8")
+    db = tmp_path / "example.db"
+    ingest.build_catalog([tmp_path], db, recursive=True)
+    conn = sqlite3.connect(str(db))
+    try:
+        row = conn.execute("SELECT source_file,rel_path,title FROM documents").fetchone()
+        assert all(phone not in col and "****" in col for col in row)
+        rows = conn.execute("SELECT content,heading,tokens FROM chunks ORDER BY chunk_index").fetchall()
+        assert phone not in "".join(r[0] for r in rows)
+        assert "138****5678" in "".join(r[0] for r in rows)
+        assert not any(phone in col for r in rows for col in r)
+        conn.execute("DROP TABLE chunks_fts")
+        conn.commit()
+    finally:
+        conn.close()
+    result = arch.search_catalog("文", db_path=str(db))
+    assert result["match_mode"] == "like_fallback" and not result["fts_available"] and result["count"]
+
+
+def test_invalid_chunk_sizes_and_content_cache(tmp_path, monkeypatch):
+    for target, limit in [(0, 1), (1, -1), (1, 0), (2, 1)]:
+        with pytest.raises(ValueError):
+            ingest.chunk_blocks([], target_chars=target, max_chars=limit)
+        with pytest.raises(ValueError, match="target_chars"):
+            ingest.build_catalog([], tmp_path / "bad.db", target_chars=target, max_chars=limit)
+
+    def convert(cmd, **kwargs):
+        dest = Path(cmd[-2]) / "input.docx"
+        dest.write_bytes(src.read_bytes())
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(ingest.shutil, "which", lambda _: "soffice")
+    monkeypatch.setattr(ingest.subprocess, "run", convert)
+    src = tmp_path / "input.doc"
+    for data in (b"old", b"new"):
+        src.write_bytes(data)
+        os.utime(src, (1000, 1000))
+        cache = ingest._convert_docs_batch([src], tmp_path / "cache")
+        assert cache[src].read_bytes() == data and ingest._sha256_file(src) == cache[src].stem

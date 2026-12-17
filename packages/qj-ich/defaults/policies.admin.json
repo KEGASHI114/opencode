@@ -1,7 +1,7 @@
 {
   "role": "admin",
   "allow_custom_provider": true,
-  "hide_dev_agents": false,
+  "hide_dev_agents": true,
   "policies": [
     { "action": "experimental.server.pair", "resource": "*", "effect": "deny" }
   ]

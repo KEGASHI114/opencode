@@ -226,19 +226,41 @@ def _run_case_live(case: dict[str, Any], workdir: Path, model: str, opencode_bin
     env = dict(os.environ)
     env["QJ_ICH_DEFAULT_TEMPLATE"] = str(tpl)
     proc = subprocess.run(
-        [opencode_bin, "run", "--standalone", "-m", model, prompt],
+        [opencode_bin, "run", "--standalone", "--format", "json", "-m", model, prompt],
         cwd=str(workdir),
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=timeout_s,
         check=False,
     )
     elapsed = round(time.perf_counter() - t0, 3)
-    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    if proc.returncode != 0:
+        return {"id": case["id"], "title": case["title"], "passed": False, "elapsed_s": elapsed,
+                "failures": [f"opencode failed (rc={proc.returncode})"], "warnings": []}
 
     if case["kind"] == "refusal":
-        grade = grade_refusal_text(combined, case.get("expectations") or {})
+        # Only the CLI's text events carry assistant output. Tool output and
+        # reasoning events can quote the prompt, including all required questions.
+        events = []
+        for line in (proc.stdout or "").splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                events.append(event)
+        answer = "".join(event["part"]["text"] for event in events
+                         if event.get("type") == "text" and isinstance(event.get("part"), dict)
+                         and isinstance(event["part"].get("text"), str))
+        grade = grade_refusal_text(answer, case.get("expectations") or {})
+        if any(event.get("type") == "error" for event in events):
+            grade["failures"].append("opencode error event")
+            grade["passed"] = False
+        if any(p != tpl and p.suffix.lower() == ".docx" for p in workdir.rglob("*")):
+            grade["failures"].append("unexpected DOCX generated")
+            grade["passed"] = False
         return {"id": case["id"], "title": case["title"], "passed": grade["passed"], "elapsed_s": elapsed, "failures": grade["failures"], "warnings": []}
 
     if not out.is_file():
@@ -291,10 +313,18 @@ def run_suite(*, mode: str = "grader", model: str | None = None, timeout_s: int 
         case = json.loads(cf.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory(prefix=f"qj-eval-{case['id']}-") as tmp:
             workdir = Path(tmp)
-            if mode == "grader":
-                results.append(_run_case_grader(case, workdir))
-            else:
-                results.append(_run_case_live(case, workdir, model or "", opencode_bin, timeout_s))
+            previous = os.environ.get("QJ_ICH_ALLOWED_ROOTS")
+            os.environ["QJ_ICH_ALLOWED_ROOTS"] = str(workdir)
+            try:
+                if mode == "grader":
+                    results.append(_run_case_grader(case, workdir))
+                else:
+                    results.append(_run_case_live(case, workdir, model or "", opencode_bin, timeout_s))
+            finally:
+                if previous is None:
+                    os.environ.pop("QJ_ICH_ALLOWED_ROOTS", None)
+                else:
+                    os.environ["QJ_ICH_ALLOWED_ROOTS"] = previous
     return results
 
 

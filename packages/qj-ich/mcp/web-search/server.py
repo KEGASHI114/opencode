@@ -74,12 +74,13 @@ def _dispatch(name: str, args: dict[str, Any]) -> Any:
 
 
 def handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
-    req_id = req.get("id")
-    is_notif = "id" not in req
+    if "id" not in req:
+        return None
+    req_id = req["id"]
     method = req.get("method")
     params = req.get("params") or {}
     if not isinstance(method, str):
-        return None if is_notif else {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32600, "message": "Invalid Request"}}
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32600, "message": "Invalid Request"}}
     if method == "initialize":
         req_ver = params.get("protocolVersion") if isinstance(params, dict) else None
         ver = req_ver if req_ver in SUPPORTED_PROTOCOLS else DEFAULT_PROTOCOL
@@ -95,12 +96,10 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
     if method in ("notifications/initialized", "notifications/cancelled"):
         return None
     if method == "ping":
-        return None if is_notif else {"jsonrpc": "2.0", "id": req_id, "result": {}}
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
     if method == "tools/list":
-        return None if is_notif else {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
     if method == "tools/call":
-        if is_notif:
-            return None
         if not isinstance(params, dict) or not isinstance(params.get("name"), str):
             return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Invalid params"}}
         tool_name = params["name"]
@@ -117,7 +116,7 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
         except Exception as exc:
             _log(f"Unhandled error in {tool_name}: {traceback.format_exc()}")
             return {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": f"Internal error: {exc}"}], "isError": True}}
-    return None if is_notif else {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 
 def main() -> int:

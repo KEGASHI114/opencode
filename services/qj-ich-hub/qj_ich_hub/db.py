@@ -7,6 +7,7 @@ import datetime as dt
 import json
 import secrets
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,12 @@ class HubDB:
                     last_login_at TEXT
                 );
 
+                CREATE TABLE IF NOT EXISTS sessions (
+                    sid TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    revoked INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
                 CREATE TABLE IF NOT EXISTS refresh_tokens (
                     jti TEXT PRIMARY KEY,
                     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -112,6 +119,9 @@ class HubDB:
                 CREATE INDEX IF NOT EXISTS idx_audit_status ON audit_logs(status, ts DESC);
                 """
             )
+            if "sid" not in {r["name"] for r in conn.execute("PRAGMA table_info(refresh_tokens)")}:
+                conn.execute("ALTER TABLE refresh_tokens ADD COLUMN sid TEXT REFERENCES sessions(sid) ON DELETE CASCADE")
+                conn.execute("UPDATE refresh_tokens SET revoked = 1 WHERE sid IS NULL")
             conn.commit()
 
     def seed(self, settings: HubSettings, passwords: PasswordManager) -> None:
@@ -119,13 +129,18 @@ class HubDB:
         with closing(self.connect()) as conn:
             # 1. Seed default role policies
             for role in VALID_ROLES:
-                exists = conn.execute("SELECT 1 FROM policies WHERE role = ?", (role,)).fetchone()
-                if exists:
+                exists = conn.execute("SELECT * FROM policies WHERE role = ?", (role,)).fetchone()
+                if exists and exists["updated_by"] != "system":
                     continue
                 p_file = settings.defaults_dir / f"policies.{role}.json"
                 if not p_file.is_file():
                     raise FileNotFoundError(f"Missing default policy file: {p_file}")
                 policy_obj = json.loads(p_file.read_text(encoding="utf-8"))
+                if exists:
+                    if json.loads(exists["policy_json"]) != policy_obj:
+                        conn.execute("UPDATE policies SET policy_json=?,version=version+1,updated_at=? WHERE role=?",
+                                     (json.dumps(policy_obj, ensure_ascii=False), now, role))
+                    continue
                 conn.execute(
                     "INSERT INTO policies(role, policy_json, version, updated_by, updated_at) VALUES (?, ?, 1, 'system', ?)",
                     (role, json.dumps(policy_obj, ensure_ascii=False), now),
@@ -287,6 +302,7 @@ class HubDB:
             if cur.rowcount == 0:
                 return None
             if bump_token_version:
+                conn.execute("UPDATE sessions SET revoked = 1 WHERE user_id = ?", (user_id,))
                 conn.execute("UPDATE refresh_tokens SET revoked = 1 WHERE user_id = ?", (user_id,))
             conn.commit()
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
@@ -302,26 +318,40 @@ class HubDB:
             return dict(row)
 
     # --- Refresh tokens ---
-    def store_refresh_token(self, jti: str, user_id: str, expires_at: int) -> None:
+    def store_session(self, user: dict[str, Any], sid: str, jti: str, expires_at: int,
+                      previous: str | None = None) -> bool:
+        uid = user["id"]
         with closing(self.connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if previous is not None:
+                consumed = conn.execute(
+                    "UPDATE refresh_tokens SET revoked=1 WHERE jti=? AND revoked=0 AND expires_at>? "
+                    "AND user_id=? AND sid=? AND EXISTS(SELECT 1 FROM sessions WHERE sid=? AND user_id=? AND revoked=0)",
+                    (previous, int(time.time()), uid, sid, sid, uid),
+                )
+                if consumed.rowcount != 1:
+                    return False
+            if not conn.execute("SELECT 1 FROM users WHERE id=? AND enabled=1 AND token_version=?",
+                                (uid, user["token_version"])).fetchone():
+                return False
+            if previous is None:
+                conn.execute("INSERT INTO sessions(sid, user_id) VALUES (?, ?)", (sid, uid))
             conn.execute(
-                "INSERT INTO refresh_tokens(jti, user_id, expires_at, revoked, created_at) VALUES (?, ?, ?, 0, ?)",
-                (jti, user_id, expires_at, utc_now_iso()),
+                "INSERT INTO refresh_tokens(jti, user_id, sid, expires_at, created_at) VALUES (?, ?, ?, ?, ?)",
+                (jti, uid, sid, expires_at, utc_now_iso()),
             )
             conn.commit()
+            return True
 
-    def is_refresh_token_active(self, jti: str, user_id: str) -> bool:
-        now_ts = int(dt.datetime.now(dt.timezone.utc).timestamp())
+    def session_active(self, user_id: str, sid: str) -> bool:
         with closing(self.connect()) as conn:
-            row = conn.execute(
-                "SELECT revoked, expires_at FROM refresh_tokens WHERE jti = ? AND user_id = ?",
-                (jti, user_id),
-            ).fetchone()
-            return bool(row and row["revoked"] == 0 and int(row["expires_at"]) > now_ts)
+            return bool(conn.execute("SELECT 1 FROM sessions WHERE user_id=? AND sid=? AND revoked=0",
+                                     (user_id, sid)).fetchone())
 
-    def revoke_refresh_token(self, jti: str) -> None:
+    def revoke_session(self, sid: str) -> None:
         with closing(self.connect()) as conn:
-            conn.execute("UPDATE refresh_tokens SET revoked = 1 WHERE jti = ?", (jti,))
+            conn.execute("UPDATE sessions SET revoked=1 WHERE sid=?", (sid,))
+            conn.execute("UPDATE refresh_tokens SET revoked=1 WHERE sid=?", (sid,))
             conn.commit()
 
     # --- Models ---
@@ -341,7 +371,7 @@ class HubDB:
                 "SELECT version, allow_public_vision, note, updated_by, created_at FROM model_configs ORDER BY version DESC LIMIT ?",
                 (limit,),
             ).fetchall()
-            return [dict(r) | {"allow_public_vision": bool(r["allow_public_vision"])} for r in rows]
+            return [dict(r, allow_public_vision=bool(r["allow_public_vision"])) for r in rows]
 
     def save_manifest(self, manifest: dict[str, Any], *, allow_public_vision: bool, note: str, updated_by: str) -> dict[str, Any]:
         now = utc_now_iso()
@@ -446,6 +476,10 @@ class HubDB:
             conn.commit()
         return inserted, duplicates
 
+    def audit_max_id(self) -> int:
+        with closing(self.connect()) as conn:
+            return conn.execute("SELECT COALESCE(MAX(id), 0) FROM audit_logs").fetchone()[0]
+
     def query_audit(
         self,
         *,
@@ -459,6 +493,7 @@ class HubDB:
         until: str | None = None,
         limit: int = 100,
         offset: int = 0,
+        max_id: int | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         clauses: list[str] = []
         params: list[Any] = []
@@ -473,6 +508,9 @@ class HubDB:
             if val and val.strip():
                 clauses.append(f"{col} = ?")
                 params.append(val.strip())
+        if max_id is not None:
+            clauses.append("id <= ?")
+            params.append(max_id)
         if since and since.strip():
             clauses.append("ts >= ?")
             params.append(since.strip())

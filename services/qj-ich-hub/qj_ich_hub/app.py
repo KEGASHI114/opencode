@@ -6,13 +6,15 @@ import csv
 import hashlib
 import importlib.util
 import io
+import ipaddress
 import json
 import re
 import secrets
 import sqlite3
 import sys
+from functools import wraps
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Dict, List, Literal, Optional
 
 import jwt
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
@@ -22,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from .config import HubSettings
 from .db import VALID_ROLES, HubDB, utc_now_iso
-from .key_bridge import BasaltKeyBridge
+from .key_bridge import BasaltKeyBridge, file_lock
 from .security import (
     MIN_PASSWORD_LENGTH,
     KeyCipher,
@@ -94,7 +96,7 @@ def _load_compile_manifest(path: Path) -> Any:
     return mod
 
 
-def _public_user(user: dict[str, Any]) -> dict[str, Any]:
+def _public_user(user: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "id": user["id"],
         "username": user["username"],
@@ -113,9 +115,12 @@ def _public_user(user: dict[str, Any]) -> dict[str, Any]:
 def _client_ip(request: Request, trust_proxy: bool) -> str:
     peer = request.client.host if request.client else "unknown"
     if trust_proxy and peer in ("127.0.0.1", "::1"):
-        real_ip = (request.headers.get("X-Real-IP") or "").strip()
-        if real_ip:
-            return real_ip[:64]
+        forwarded = request.headers.get("X-Forwarded-For", "").split(",")[-1]
+        real_ip = (request.headers.get("X-Real-IP") or forwarded).strip()
+        try:
+            return str(ipaddress.ip_address(real_ip))
+        except ValueError:
+            pass
     return peer
 
 
@@ -141,7 +146,7 @@ class RefreshRequest(BaseModel):
 
 class LogoutRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    refresh_token: str | None = Field(default=None, max_length=2048)
+    refresh_token: Optional[str] = Field(default=None, max_length=2048)
 
 
 class CreateUserRequest(BaseModel):
@@ -149,7 +154,7 @@ class CreateUserRequest(BaseModel):
     username: str = Field(..., min_length=2, max_length=48)
     display_name: str = Field(..., min_length=1, max_length=64)
     role: RoleType = "editor"
-    password: str | None = Field(default=None, min_length=MIN_PASSWORD_LENGTH, max_length=256)
+    password: Optional[str] = Field(default=None, min_length=MIN_PASSWORD_LENGTH, max_length=256)
     enabled: bool = True
     issue_key: bool = True
 
@@ -164,42 +169,42 @@ class CreateUserRequest(BaseModel):
 
 class UpdateUserRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    display_name: str | None = Field(default=None, min_length=1, max_length=64)
-    role: RoleType | None = None
-    enabled: bool | None = None
-    reset_password: str | None = Field(default=None, min_length=MIN_PASSWORD_LENGTH, max_length=256)
+    display_name: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    role: Optional[RoleType] = None
+    enabled: Optional[bool] = None
+    reset_password: Optional[str] = Field(default=None, min_length=MIN_PASSWORD_LENGTH, max_length=256)
     generate_password: bool = False
 
 
 class SaveManifestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    manifest: dict[str, Any]
+    manifest: Dict[str, Any]
     allow_public_vision: bool = False
     note: str = Field(default="", max_length=240)
 
 
 class SavePolicyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    policy: dict[str, Any]
+    policy: Dict[str, Any]
 
 
 class AuditEvent(BaseModel):
     """Strictly metadata-only audit event. Any extra or sensitive field causes HTTP 422."""
 
     model_config = ConfigDict(extra="forbid")
-    event_id: str | None = Field(default=None, max_length=128)
+    event_id: Optional[str] = Field(default=None, max_length=128)
     ts: str = Field(..., max_length=48)
     event_type: str = Field(..., min_length=1, max_length=64)
-    session_id: str | None = Field(default=None, max_length=128)
-    agent: str | None = Field(default=None, max_length=64)
-    tool: str | None = Field(default=None, max_length=128)
-    model: str | None = Field(default=None, max_length=128)
+    session_id: Optional[str] = Field(default=None, max_length=128)
+    agent: Optional[str] = Field(default=None, max_length=64)
+    tool: Optional[str] = Field(default=None, max_length=128)
+    model: Optional[str] = Field(default=None, max_length=128)
     status: str = Field(..., min_length=1, max_length=32)
-    duration_ms: int | None = Field(default=None, ge=0, le=86_400_000)
-    input_tokens: int | None = Field(default=None, ge=0, le=100_000_000)
-    output_tokens: int | None = Field(default=None, ge=0, le=100_000_000)
-    device_id: str | None = Field(default=None, max_length=128)
-    error_code: str | None = Field(default=None, max_length=64)
+    duration_ms: Optional[int] = Field(default=None, ge=0, le=86_400_000)
+    input_tokens: Optional[int] = Field(default=None, ge=0, le=100_000_000)
+    output_tokens: Optional[int] = Field(default=None, ge=0, le=100_000_000)
+    device_id: Optional[str] = Field(default=None, max_length=128)
+    error_code: Optional[str] = Field(default=None, max_length=64)
 
     @model_validator(mode="before")
     @classmethod
@@ -220,7 +225,7 @@ class AuditEvent(BaseModel):
 
     @field_validator("event_id", "event_type", "session_id", "agent", "tool", "model", "status", "device_id", "error_code")
     @classmethod
-    def _check_no_pii(cls, v: str | None) -> str | None:
+    def _check_no_pii(cls, v: Optional[str]) -> Optional[str]:
         if v is None:
             return None
         if "\n" in v or "\r" in v:
@@ -232,7 +237,7 @@ class AuditEvent(BaseModel):
 
 class AuditBatchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    events: list[AuditEvent] = Field(..., min_length=1, max_length=200)
+    events: List[AuditEvent] = Field(..., min_length=1, max_length=200)
 
 
 class HubRuntime:
@@ -251,9 +256,32 @@ class HubRuntime:
         self.db.seed(settings, self.passwords)
 
 
-def create_app(settings: HubSettings | None = None) -> FastAPI:
+def create_app(settings: Optional[HubSettings] = None) -> FastAPI:
     cfg = settings or HubSettings.from_env()
-    rt = HubRuntime(cfg)
+    account_lock = cfg.db_path.with_name(cfg.db_path.name + ".accounts.lock")
+    with file_lock(account_lock):
+        rt = HubRuntime(cfg)
+
+    def serialized(handler):
+        @wraps(handler)
+        def invoke(*args, **kwargs):
+            try:
+                with file_lock(account_lock):
+                    # FastAPI resolves dependencies before invoking the handler.
+                    actor = kwargs.get("admin") or kwargs.get("user")
+                    if actor and not rt.db.session_active(actor["id"], actor["sid"]):
+                        raise HTTPException(status_code=401, detail="Session revoked")
+                    if kwargs.get("admin"):
+                        with rt.key_bridge.transaction():
+                            return handler(*args, **kwargs)
+                    return handler(*args, **kwargs)
+            except (OSError, ValueError, sqlite3.Error, RuntimeError) as exc:
+                raise HTTPException(status_code=503, detail="账号或网关密钥操作失败，请核对网关文件后重试") from exc
+        return invoke
+
+    def require_gateway(changed: bool) -> None:
+        if not changed:
+            raise HTTPException(status_code=503, detail="未能同步网关密钥，请检查桥接设置和密钥 ID")
 
     app = FastAPI(title="QJ-ICH Hub", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.runtime = rt
@@ -270,7 +298,7 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
         return resp
 
     def _get_user(allow_must_change: bool = False):
-        def _dep(creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> dict[str, Any]:
+        def _dep(creds: Optional[HTTPAuthorizationCredentials] = Depends(_bearer)) -> Dict[str, Any]:
             if creds is None or creds.scheme.lower() != "bearer":
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing bearer token")
             try:
@@ -282,7 +310,8 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
             user = rt.db.get_user_by_id(str(payload["sub"]))
             if not user or not user["enabled"]:
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account disabled or missing")
-            if int(user["token_version"]) != int(payload.get("tv", -1)):
+            user["sid"] = payload["sid"]
+            if int(user["token_version"]) != int(payload.get("tv", -1)) or not rt.db.session_active(user["id"], user["sid"]):
                 raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session revoked; please sign in again")
             if user["must_change_password"] and not allow_must_change:
                 raise HTTPException(
@@ -293,7 +322,7 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
 
         return _dep
 
-    def _require_admin(user: dict[str, Any] = Depends(_get_user(allow_must_change=False))) -> dict[str, Any]:
+    def _require_admin(user: Dict[str, Any] = Depends(_get_user(allow_must_change=False))) -> Dict[str, Any]:
         if user["role"] != "admin":
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required")
         return user
@@ -301,7 +330,7 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
     router = APIRouter(prefix=cfg.prefix)
 
     @router.get("/health")
-    def health() -> dict[str, Any]:
+    def health() -> Dict[str, Any]:
         return {"status": "ok", "service": "qj-ich-hub"}
 
     @router.get("/", include_in_schema=False)
@@ -317,34 +346,19 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
             return RedirectResponse(url=f"{cfg.prefix}/", status_code=301)
 
         @app.get("/health", include_in_schema=False)
-        def root_health() -> dict[str, Any]:
+        def root_health() -> Dict[str, Any]:
             return {"status": "ok", "service": "qj-ich-hub"}
 
     # --- Auth ---
 
-    @router.post("/api/v1/auth/login")
-    def login(body: LoginRequest, request: Request) -> dict[str, Any]:
-        uname = body.username.strip().lower()
-        ip = _client_ip(request, cfg.trust_proxy_headers)
-        rkey = f"{ip}:{uname}"
-        if not rt.limiter.check(rkey):
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="登录尝试过于频繁，请稍后再试")
-
-        user = rt.db.get_user_by_username(uname)
-        if not user or not rt.passwords.verify(user["password_hash"], body.password):
-            rt.limiter.record_failure(rkey)
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
-        if not user["enabled"]:
-            rt.limiter.record_failure(rkey)
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="该账号已被停用，请联系管理员")
-
-        rt.limiter.reset(rkey)
-        rehash = rt.passwords.hash(body.password) if rt.passwords.needs_rehash(user["password_hash"]) else None
-        rt.db.update_login_success(user["id"], new_password_hash=rehash)
-        access, access_exp = rt.tokens.issue_access(user)
-        refresh, jti, refresh_exp = rt.tokens.issue_refresh(user)
-        rt.db.store_refresh_token(jti, user["id"], refresh_exp)
+    def issue_session(user: Dict[str, Any], previous: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        sid = previous["sid"] if previous else secrets.token_urlsafe(24)
+        refresh, jti, expires = rt.tokens.issue_refresh(user, sid)
+        if not rt.db.store_session(user, sid, jti, expires, previous["jti"] if previous else None):
+            raise HTTPException(status_code=401, detail="Session revoked or expired")
+        access, access_exp = rt.tokens.issue_access(user, sid)
         return {
+            "ok": True,
             "access_token": access,
             "refresh_token": refresh,
             "token_type": "bearer",
@@ -353,15 +367,42 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
             "user": _public_user(user),
         }
 
+
+    @router.post("/api/v1/auth/login")
+    @serialized
+    def login(body: LoginRequest, request: Request) -> Dict[str, Any]:
+        uname = body.username.strip().lower()
+        ip = _client_ip(request, cfg.trust_proxy_headers)
+        buckets = (f"ip:{ip}", f"user:{uname}", f"pair:{ip}:{uname}")
+        if not all(rt.limiter.check(key) for key in buckets):
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="登录尝试过于频繁，请稍后再试")
+
+        user = rt.db.get_user_by_username(uname)
+        if not user or not rt.passwords.verify(user["password_hash"], body.password):
+            for key in buckets:
+                rt.limiter.record_failure(key)
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
+        if not user["enabled"]:
+            for key in buckets:
+                rt.limiter.record_failure(key)
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="该账号已被停用，请联系管理员")
+
+        for key in buckets[1:]:
+            rt.limiter.reset(key)
+        rehash = rt.passwords.hash(body.password) if rt.passwords.needs_rehash(user["password_hash"]) else None
+        rt.db.update_login_success(user["id"], new_password_hash=rehash)
+        return issue_session(user)
+
     @router.get("/api/v1/auth/me")
-    def me(user: dict[str, Any] = Depends(_get_user(allow_must_change=True))) -> dict[str, Any]:
+    def me(user: Dict[str, Any] = Depends(_get_user(allow_must_change=True))) -> Dict[str, Any]:
         return {"user": _public_user(user)}
 
     @router.post("/api/v1/auth/change-password")
+    @serialized
     def change_password(
         body: ChangePasswordRequest,
-        user: dict[str, Any] = Depends(_get_user(allow_must_change=True)),
-    ) -> dict[str, Any]:
+        user: Dict[str, Any] = Depends(_get_user(allow_must_change=True)),
+    ) -> Dict[str, Any]:
         if not rt.passwords.verify(user["password_hash"], body.current_password):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="当前密码不正确")
         if body.current_password == body.new_password:
@@ -379,71 +420,32 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
                 cfg.initial_admin_file.unlink()
             except OSError:
                 pass
-        access, access_exp = rt.tokens.issue_access(updated)
-        refresh, jti, refresh_exp = rt.tokens.issue_refresh(updated)
-        rt.db.store_refresh_token(jti, updated["id"], refresh_exp)
-        return {
-            "ok": True,
-            "access_token": access,
-            "refresh_token": refresh,
-            "token_type": "bearer",
-            "expires_at": access_exp,
-            "must_change_password": False,
-            "user": _public_user(updated),
-        }
+        return issue_session(updated)
 
     @router.post("/api/v1/auth/refresh")
-    def refresh_token(body: RefreshRequest) -> dict[str, Any]:
+    def refresh_token(body: RefreshRequest) -> Dict[str, Any]:
         try:
             payload = rt.tokens.decode(body.refresh_token, expected_type="refresh")
         except jwt.InvalidTokenError:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
         uid = str(payload["sub"])
-        jti = str(payload["jti"])
-        if not rt.db.is_refresh_token_active(jti, uid):
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token revoked or expired")
         user = rt.db.get_user_by_id(uid)
         if not user or not user["enabled"] or int(user["token_version"]) != int(payload.get("tv", -1)):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session revoked")
-        rt.db.revoke_refresh_token(jti)
-        access, access_exp = rt.tokens.issue_access(user)
-        new_refresh, new_jti, new_exp = rt.tokens.issue_refresh(user)
-        rt.db.store_refresh_token(new_jti, user["id"], new_exp)
-        return {
-            "access_token": access,
-            "refresh_token": new_refresh,
-            "token_type": "bearer",
-            "expires_at": access_exp,
-            "must_change_password": bool(user["must_change_password"]),
-            "user": _public_user(user),
-        }
+        return issue_session(user, payload)
 
     @router.post("/api/v1/auth/logout")
+    @serialized
     def logout(
-        body: LogoutRequest | None = None,
-        user: dict[str, Any] = Depends(_get_user(allow_must_change=True)),
-    ) -> dict[str, Any]:
-        if body and body.refresh_token:
-            try:
-                payload = rt.tokens.decode(body.refresh_token, expected_type="refresh")
-                if str(payload.get("sub")) == user["id"]:
-                    rt.db.revoke_refresh_token(str(payload["jti"]))
-            except jwt.InvalidTokenError:
-                pass
+        body: Optional[LogoutRequest] = None,
+        user: Dict[str, Any] = Depends(_get_user(allow_must_change=True)),
+    ) -> Dict[str, Any]:
+        rt.db.revoke_session(user["sid"])
         return {"ok": True}
 
     # --- Client Bootstrap & Audit ---
 
-    @router.get("/api/v1/bootstrap")
-    def bootstrap(
-        user: dict[str, Any] = Depends(_get_user(allow_must_change=False)),
-        if_none_match: str | None = Header(default=None, alias="If-None-Match"),
-    ) -> Response:
-        model_row = rt.db.get_latest_manifest()
-        policy_row = rt.db.get_policy(user["role"])
-        if policy_row is None:
-            raise HTTPException(status_code=500, detail=f"Policy missing for role {user['role']}")
-
+    def compile_config(manifest: dict, role: str, policy: dict, mode: str) -> dict:
         mcp_servers = rt.cm.build_mcp_servers(
             python_bin="python3",
             docx_server=cfg.mcp_docx_server,
@@ -454,15 +456,30 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
             search_provider=cfg.mcp_search_provider,
             searxng_url=cfg.mcp_searxng_url,
         )
-        compiled = rt.cm.compile_opencode_config(
-            model_row["manifest"],
-            role_policy=policy_row["policy"],
-            default_agent=rt.cm.default_agent_for_role(user["role"]),
+        return rt.cm.compile_opencode_config(
+            manifest,
+            mode=mode,
+            role_policy=policy,
+            default_agent=rt.cm.default_agent_for_role(role),
             instructions=[cfg.instructions_path],
             skills=[cfg.skills_dir],
             mcp_servers=mcp_servers,
-            allow_public_vision=model_row["allow_public_vision"],
         )
+
+    @router.get("/api/v1/bootstrap")
+    def bootstrap(
+        user: Dict[str, Any] = Depends(_get_user(allow_must_change=False)),
+        if_none_match: Optional[str] = Header(default=None, alias="If-None-Match"),
+    ) -> Response:
+        model_row = rt.db.get_latest_manifest()
+        policy_row = rt.db.get_policy(user["role"])
+        if policy_row is None:
+            raise HTTPException(status_code=500, detail=f"Policy missing for role {user['role']}")
+
+        try:
+            compiled = compile_config(model_row["manifest"], user["role"], policy_row["policy"], "user")
+        except rt.cm.ManifestError as exc:
+            raise HTTPException(status_code=503, detail="模型清单或策略无效，请联系管理员") from exc
         fingerprint_src = json.dumps(
             {
                 "u": user["id"],
@@ -479,11 +496,11 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
         etag = f'"{hashlib.sha256(fingerprint_src).hexdigest()[:24]}"'
 
         if if_none_match:
-            tags = [t.strip().removeprefix("W/") for t in if_none_match.split(",")]
+            tags = [re.sub(r"^W/", "", t.strip()) for t in if_none_match.split(",")]
             if "*" in tags or etag in tags:
                 return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag, "Cache-Control": "no-store"})
 
-        bound_key: str | None = None
+        bound_key: Optional[str] = None
         if user.get("bound_api_key_enc"):
             bound_key = rt.cipher.decrypt(user["id"], user["bound_api_key_enc"])
 
@@ -494,7 +511,7 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
             "role": user["role"],
             "manifest_version": model_row["version"],
             "policy_version": policy_row["version"],
-            "models_manifest": model_row["manifest"],
+            "models_manifest": rt.cm.public_manifest(model_row["manifest"]),
             "managed_policy": policy_row["policy"],
             "bound_api_key": bound_key,
             "bound_api_key_mask": user.get("bound_api_key_mask"),
@@ -505,23 +522,24 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
     @router.post("/api/v1/audit/batch")
     def audit_batch(
         body: AuditBatchRequest,
-        user: dict[str, Any] = Depends(_get_user(allow_must_change=False)),
-    ) -> dict[str, Any]:
+        user: Dict[str, Any] = Depends(_get_user(allow_must_change=False)),
+    ) -> Dict[str, Any]:
         inserted, duplicates = rt.db.insert_audit_batch(user, [e.model_dump() for e in body.events])
         return {"ok": True, "inserted": inserted, "duplicates": duplicates}
 
     # --- Admin ---
 
     @router.get("/api/v1/admin/stats")
-    def admin_stats(_: dict[str, Any] = Depends(_require_admin)) -> dict[str, Any]:
+    def admin_stats(_: Dict[str, Any] = Depends(_require_admin)) -> Dict[str, Any]:
         return {**rt.db.stats(), "key_bridge_enabled": rt.key_bridge.enabled}
 
     @router.get("/api/v1/admin/users")
-    def admin_list_users(_: dict[str, Any] = Depends(_require_admin)) -> dict[str, Any]:
+    def admin_list_users(_: Dict[str, Any] = Depends(_require_admin)) -> Dict[str, Any]:
         return {"users": [_public_user(u) for u in rt.db.list_users()], "key_bridge_enabled": rt.key_bridge.enabled}
 
     @router.post("/api/v1/admin/users", status_code=status.HTTP_201_CREATED)
-    def admin_create_user(body: CreateUserRequest, admin: dict[str, Any] = Depends(_require_admin)) -> dict[str, Any]:
+    @serialized
+    def admin_create_user(body: CreateUserRequest, admin: Dict[str, Any] = Depends(_require_admin)) -> Dict[str, Any]:
         if rt.db.get_user_by_username(body.username):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"用户名已存在: {body.username}")
 
@@ -529,20 +547,21 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
         pw_hash = rt.passwords.hash(raw_pw)
         uid = "u_" + secrets.token_hex(8)
 
-        bound_key_id: str | None = None
-        bound_enc: str | None = None
-        bound_mask: str | None = None
-        if body.issue_key and rt.key_bridge.enabled:
+        bound_key_id: Optional[str] = None
+        bound_enc: Optional[str] = None
+        bound_mask: Optional[str] = None
+        if body.issue_key and not rt.key_bridge.enabled:
+            raise HTTPException(status_code=400, detail="未配置网关密钥桥接，无法分配子密钥")
+        if body.issue_key:
             issued = rt.key_bridge.issue_key(
                 f"hub:{body.username}",
                 note=f"{body.display_name} ({body.role}) by {admin['username']}",
                 can_admin=False,
+                enabled=body.enabled,
             )
             bound_key_id = issued["id"]
             bound_mask = issued["mask"]
             bound_enc = rt.cipher.encrypt(uid, issued["secret"])
-            if not body.enabled:
-                rt.key_bridge.set_enabled(bound_key_id, False)
 
         try:
             created = rt.db.create_user(
@@ -558,21 +577,20 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
                 bound_api_key_mask=bound_mask,
             )
         except sqlite3.IntegrityError:
-            if bound_key_id:
-                rt.key_bridge.delete_key(bound_key_id)
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"用户名已存在: {body.username}")
 
-        resp: dict[str, Any] = {"user": _public_user(created)}
+        resp: Dict[str, Any] = {"user": _public_user(created)}
         if body.password is None:
             resp["initial_password"] = raw_pw
         return resp
 
     @router.patch("/api/v1/admin/users/{user_id}")
+    @serialized
     def admin_update_user(
         user_id: str,
         body: UpdateUserRequest,
-        admin: dict[str, Any] = Depends(_require_admin),
-    ) -> dict[str, Any]:
+        admin: Dict[str, Any] = Depends(_require_admin),
+    ) -> Dict[str, Any]:
         target = rt.db.get_user_by_id(user_id)
         if target is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
@@ -582,9 +600,9 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
             if body.role is not None and body.role != "admin":
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能降级当前登录的管理员账号")
 
-        pw_hash: str | None = None
-        must_change: bool | None = None
-        generated_pw: str | None = None
+        pw_hash: Optional[str] = None
+        must_change: Optional[bool] = None
+        generated_pw: Optional[str] = None
         if body.reset_password is not None:
             pw_hash = rt.passwords.hash(body.reset_password)
             must_change = True
@@ -598,8 +616,15 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
             or (body.enabled is not None and bool(body.enabled) != bool(target["enabled"]))
             or (body.role is not None and body.role != target["role"])
         )
+        key_id = target.get("bound_key_id")
+        reset_key = bool(key_id and pw_hash is not None)
+        if reset_key:
+            require_gateway(rt.key_bridge.delete_key(key_id))
+        elif key_id and body.enabled is not None:
+            require_gateway(rt.key_bridge.set_enabled(key_id, body.enabled))
         updated = rt.db.update_user(
             user_id,
+            update_bound_key=reset_key,
             display_name=body.display_name,
             role=body.role,
             enabled=body.enabled,
@@ -607,17 +632,17 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
             must_change_password=must_change,
             bump_token_version=bump,
         )
-        assert updated is not None
-        if body.enabled is not None and updated.get("bound_key_id"):
-            rt.key_bridge.set_enabled(updated["bound_key_id"], bool(body.enabled))
+        if updated is None:
+            raise HTTPException(status_code=404, detail="用户不存在")
 
-        resp: dict[str, Any] = {"user": _public_user(updated)}
+        resp: Dict[str, Any] = {"user": _public_user(updated)}
         if generated_pw is not None:
             resp["initial_password"] = generated_pw
         return resp
 
     @router.post("/api/v1/admin/users/{user_id}/rotate-key")
-    def admin_rotate_key(user_id: str, admin: dict[str, Any] = Depends(_require_admin)) -> dict[str, Any]:
+    @serialized
+    def admin_rotate_key(user_id: str, admin: Dict[str, Any] = Depends(_require_admin)) -> Dict[str, Any]:
         if not rt.key_bridge.enabled:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="未启用 Basalt 密钥桥接（QJ_HUB_BASALT_PANEL_DIR 未配置）")
         target = rt.db.get_user_by_id(user_id)
@@ -628,9 +653,10 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
             f"hub:{target['username']}",
             note=f"{target['display_name']} rotated by {admin['username']}",
             can_admin=False,
+            enabled=bool(target["enabled"]),
         )
-        if not target["enabled"]:
-            rt.key_bridge.set_enabled(issued["id"], False)
+        if old_key_id:
+            require_gateway(rt.key_bridge.delete_key(old_key_id))
         enc = rt.cipher.encrypt(user_id, issued["secret"])
         updated = rt.db.update_user(
             user_id,
@@ -639,30 +665,41 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
             bound_api_key_mask=issued["mask"],
             update_bound_key=True,
         )
-        if old_key_id:
-            rt.key_bridge.delete_key(old_key_id)
-        assert updated is not None
+        if updated is None:
+            raise HTTPException(status_code=404, detail="用户不存在")
         return {"ok": True, "user": _public_user(updated)}
 
     @router.delete("/api/v1/admin/users/{user_id}")
-    def admin_delete_user(user_id: str, admin: dict[str, Any] = Depends(_require_admin)) -> dict[str, Any]:
+    @serialized
+    def admin_delete_user(user_id: str, admin: Dict[str, Any] = Depends(_require_admin)) -> Dict[str, Any]:
         if user_id == admin["id"]:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能删除当前登录的管理员账号")
-        deleted = rt.db.delete_user(user_id)
-        if deleted is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
-        if deleted.get("bound_key_id"):
-            rt.key_bridge.delete_key(deleted["bound_key_id"])
+        target = rt.db.get_user_by_id(user_id)
+        if target is None:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        if target.get("bound_key_id"):
+            require_gateway(rt.key_bridge.delete_key(target["bound_key_id"]))
+        if rt.db.delete_user(user_id) is None:
+            raise HTTPException(status_code=404, detail="用户不存在")
         return {"ok": True, "deleted_id": user_id}
 
     @router.get("/api/v1/admin/models")
-    def admin_get_models(_: dict[str, Any] = Depends(_require_admin)) -> dict[str, Any]:
-        return {"current": rt.db.get_latest_manifest(), "history": rt.db.list_manifest_history(20)}
+    def admin_get_models(_: Dict[str, Any] = Depends(_require_admin)) -> Dict[str, Any]:
+        current = rt.db.get_latest_manifest()
+        current["manifest"] = rt.cm.public_manifest(current["manifest"], keep_references=True)
+        return {"current": current, "history": rt.db.list_manifest_history(20)}
 
     @router.post("/api/v1/admin/models")
-    def admin_save_models(body: SaveManifestRequest, admin: dict[str, Any] = Depends(_require_admin)) -> dict[str, Any]:
+    def admin_save_models(body: SaveManifestRequest, admin: Dict[str, Any] = Depends(_require_admin)) -> Dict[str, Any]:
         try:
-            rt.cm.validate_manifest(body.manifest, allow_public_vision=body.allow_public_vision)
+            if body.allow_public_vision:
+                raise rt.cm.ManifestError("敏感资料档位仅支持私有模型")
+            for role in VALID_ROLES:
+                current = rt.db.get_policy(role)
+                if current is None:
+                    raise rt.cm.ManifestError("Missing role policy")
+                for mode in rt.cm.MODES:
+                    compile_config(body.manifest, role, current["policy"], mode)
         except rt.cm.ManifestError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
         saved = rt.db.save_manifest(
@@ -674,33 +711,39 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
         return {"ok": True, "current": saved}
 
     @router.get("/api/v1/admin/policies")
-    def admin_list_policies(_: dict[str, Any] = Depends(_require_admin)) -> dict[str, Any]:
+    def admin_list_policies(_: Dict[str, Any] = Depends(_require_admin)) -> Dict[str, Any]:
         return {"policies": rt.db.list_policies()}
 
     @router.put("/api/v1/admin/policies/{role}")
-    def admin_save_policy(role: RoleType, body: SavePolicyRequest, admin: dict[str, Any] = Depends(_require_admin)) -> dict[str, Any]:
+    def admin_save_policy(role: RoleType, body: SavePolicyRequest, admin: Dict[str, Any] = Depends(_require_admin)) -> Dict[str, Any]:
         if role not in VALID_ROLES:
             raise HTTPException(status_code=400, detail="Invalid role")
         pol = body.policy
-        if not isinstance(pol.get("policies"), list):
-            raise HTTPException(status_code=400, detail="policy.policies must be a list")
+        if pol.get("role", role) != role:
+            raise HTTPException(status_code=400, detail="Policy role mismatch")
+        pol["role"] = role
+        try:
+            rt.cm.validate_policy(pol)
+            compile_config(rt.db.get_latest_manifest()["manifest"], role, pol, "full")
+        except rt.cm.ManifestError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         saved = rt.db.save_policy(role, pol, updated_by=admin["username"])
         return {"ok": True, "policy": saved}
 
     @router.get("/api/v1/admin/audit")
     def admin_query_audit(
-        username: str | None = Query(default=None),
-        role: str | None = Query(default=None),
-        event_type: str | None = Query(default=None),
-        agent: str | None = Query(default=None),
-        tool: str | None = Query(default=None),
-        status_filter: str | None = Query(default=None, alias="status"),
-        since: str | None = Query(default=None),
-        until: str | None = Query(default=None),
+        username: Optional[str] = Query(default=None),
+        role: Optional[str] = Query(default=None),
+        event_type: Optional[str] = Query(default=None),
+        agent: Optional[str] = Query(default=None),
+        tool: Optional[str] = Query(default=None),
+        status_filter: Optional[str] = Query(default=None, alias="status"),
+        since: Optional[str] = Query(default=None),
+        until: Optional[str] = Query(default=None),
         limit: int = Query(default=100, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
-        _: dict[str, Any] = Depends(_require_admin),
-    ) -> dict[str, Any]:
+        _: Dict[str, Any] = Depends(_require_admin),
+    ) -> Dict[str, Any]:
         items, total = rt.db.query_audit(
             username=username,
             role=role,
@@ -717,17 +760,24 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
 
     @router.get("/api/v1/admin/audit.csv")
     def admin_export_audit_csv(
-        username: str | None = Query(default=None),
-        role: str | None = Query(default=None),
-        event_type: str | None = Query(default=None),
-        agent: str | None = Query(default=None),
-        tool: str | None = Query(default=None),
-        status_filter: str | None = Query(default=None, alias="status"),
-        since: str | None = Query(default=None),
-        until: str | None = Query(default=None),
-        _: dict[str, Any] = Depends(_require_admin),
+        username: Optional[str] = Query(default=None),
+        role: Optional[str] = Query(default=None),
+        event_type: Optional[str] = Query(default=None),
+        agent: Optional[str] = Query(default=None),
+        tool: Optional[str] = Query(default=None),
+        status_filter: Optional[str] = Query(default=None, alias="status"),
+        since: Optional[str] = Query(default=None),
+        until: Optional[str] = Query(default=None),
+        _: Dict[str, Any] = Depends(_require_admin),
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=50000, ge=1, le=50000),
+        max_id: Optional[int] = Query(default=None, ge=0),
     ) -> Response:
-        items, _ = rt.db.query_audit(
+        # Hold the export boundary across pages even as clients upload newer events.
+        if max_id is None:
+            max_id = rt.db.audit_max_id()
+        items, total = rt.db.query_audit(
+            max_id=max_id,
             username=username,
             role=role,
             event_type=event_type,
@@ -736,8 +786,8 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
             status=status_filter,
             since=since,
             until=until,
-            limit=50000,
-            offset=0,
+            limit=limit,
+            offset=offset,
         )
         cols = [
             "id",
@@ -769,6 +819,11 @@ def create_app(settings: HubSettings | None = None) -> FastAPI:
             headers={
                 "Content-Disposition": 'attachment; filename="qj-ich-audit.csv"',
                 "Cache-Control": "no-store",
+                "X-Audit-Total": str(total),
+                "X-Audit-Max-Id": str(max_id),
+                "X-Audit-Exported": str(len(items)),
+                "X-Audit-Truncated": str(offset + len(items) < total).lower(),
+                "X-Audit-Next-Offset": str(offset + len(items)),
             },
         )
 

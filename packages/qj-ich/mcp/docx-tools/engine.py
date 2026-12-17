@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import calendar
+import glob
 import io
 import os
 import posixpath
@@ -55,19 +56,23 @@ CN_NUMERALS = ("一", "二", "三", "四", "五", "六", "七", "八", "九", "�
 
 def _allowed_roots() -> list[Path]:
     raw = os.environ.get("QJ_ICH_ALLOWED_ROOTS", "").strip()
-    if not raw:
-        return []
-    roots: list[Path] = []
-    for part in raw.split(os.pathsep):
-        part = part.strip()
-        if part:
-            roots.append(Path(part).expanduser().resolve())
-    return roots
+    if raw:
+        return [Path(os.path.realpath(Path(part.strip()).expanduser())) for part in raw.split(os.pathsep) if part.strip()]
+    home = Path.home().resolve()
+    roots = [home / name for name in ("Documents", "Desktop", "Downloads")]
+    if os.environ.get("RUNE_DIRS_ROOT"):
+        roots.append(Path(os.environ["RUNE_DIRS_ROOT"]).expanduser().resolve() / "Documents")
+    return [root for root in roots if root == Path(os.path.realpath(root))]
 
 
 def _default_template_path() -> Path | None:
     raw = os.environ.get("QJ_ICH_DEFAULT_TEMPLATE", "").strip()
-    return Path(raw).expanduser().resolve() if raw else None
+    if not raw:
+        return None
+    path = Path(raw).expanduser().absolute()
+    if path.suffix.lower() != ".docx" or path != Path(os.path.realpath(path)):
+        raise PermissionError("Default template must be a direct .docx path")
+    return path
 
 
 def _is_within(path: Path, root: Path) -> bool:
@@ -79,13 +84,11 @@ def _is_within(path: Path, root: Path) -> bool:
 
 
 def resolve_safe_path(raw_path: str, *, allow_default_template: bool = False) -> Path:
-    """Resolve a path and enforce QJ_ICH_ALLOWED_ROOTS when configured."""
+    """Require an approved document root or the exact read-only template after resolving links."""
     if not isinstance(raw_path, str) or not raw_path.strip():
         raise ValueError("Path must be a non-empty string")
-    resolved = Path(raw_path).expanduser().resolve()
+    resolved = Path(os.path.realpath(Path(raw_path).expanduser()))
     roots = _allowed_roots()
-    if not roots:
-        return resolved
     if allow_default_template:
         tpl = _default_template_path()
         if tpl is not None and resolved == tpl:
@@ -156,20 +159,18 @@ def parse_participants(raw: Any) -> str:
     raise ValueError(f"Invalid participants value: {raw!r}")
 
 
-def _resolve_output_path(output_path: str, overwrite: bool) -> tuple[Path, bool]:
-    p = resolve_safe_path(output_path)
-    if p.suffix.lower() != ".docx":
-        p = p.with_suffix(".docx")
-    if overwrite or not p.exists():
-        return p, False
-    stem = p.stem
-    m = re.match(r"^(.*)_v(\d+)$", stem)
-    base, ver = (m.group(1), int(m.group(2)) + 1) if m else (stem, 2)
+def _publish_docx(source: Path, requested: Path) -> tuple[Path, bool]:
+    match = re.match(r"^(.*)_v(\d+)$", requested.stem)
+    stem, version = (match.group(1), int(match.group(2)) + 1) if match else (requested.stem, 2)
+    candidate = requested
     while True:
-        candidate = p.with_name(f"{base}_v{ver}.docx")
-        if not candidate.exists():
-            return candidate, True
-        ver += 1
+        try:
+            # Same filesystem. Link publishes the complete file without replacing any existing version.
+            os.link(source, candidate)
+            return candidate, candidate != requested
+        except FileExistsError:
+            candidate = requested.with_name(f"{stem}_v{version}.docx")
+            version += 1
 
 
 def _set_rpr_font(rpr: Any, *, size_pt: int = BODY_SIZE_PT, bold: bool = False, font_name: str = BODY_FONT) -> None:
@@ -671,7 +672,10 @@ def inspect_activity_folder(folder_path: str) -> dict[str, Any]:
     other_files: list[str] = []
 
     for entry in sorted(folder.iterdir(), key=lambda p: p.name.lower()):
-        if not entry.is_file() or entry.name.startswith("~$") or entry.name.startswith("."):
+        if entry.is_symlink() or entry.name.startswith(("~$", ".")):
+            continue
+        entry = resolve_safe_path(str(entry))
+        if not entry.is_file():
             continue
         ext = entry.suffix.lower()
         if ext in IMAGE_EXTENSIONS:
@@ -833,6 +837,10 @@ def fill_activity_docx(
     overwrite: bool = False,
 ) -> dict[str, Any]:
     """Fill an activity record & plan DOCX from a template using physical cell coordinates."""
+    if overwrite is not False:
+        raise ValueError("overwrite must be false")
+    if os.environ.get("QJ_ICH_DOCX_READONLY") == "1":
+        raise PermissionError("只读角色禁止生成成稿")
     if not isinstance(data, dict):
         raise ValueError("'data' must be an object")
 
@@ -997,15 +1005,16 @@ def fill_activity_docx(
         steps=steps,
     )
 
-    final_path, version_incremented = _resolve_output_path(output_path, overwrite=overwrite)
-    final_path.parent.mkdir(parents=True, exist_ok=True)
-
-    with tempfile.TemporaryDirectory(prefix="qj-docx-") as tmpdir:
+    requested = resolve_safe_path(output_path)
+    if requested.suffix.lower() != ".docx":
+        requested = resolve_safe_path(str(requested.with_suffix(".docx")))
+    requested.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".qj-docx-", dir=str(requested.parent)) as tmpdir:
         raw_out = Path(tmpdir) / "raw.docx"
-        pruned_out = final_path.with_name(f".{final_path.name}.{os.getpid()}.tmp")
+        pruned_out = Path(tmpdir) / "ready.docx"
         doc.save(str(raw_out))
         orphan_media_removed = _prune_orphan_media(raw_out, pruned_out)
-        os.replace(pruned_out, final_path)
+        final_path, version_incremented = _publish_docx(pruned_out, requested)
 
     return {
         "requested_path": str(Path(output_path).expanduser()),
@@ -1087,14 +1096,29 @@ def audit_activity_docx(docx_path: str, has_lecturer: bool | None = None) -> dic
         if len(trs) >= 5 and row_counts == EXPECTED_ROW_CELL_COUNTS:
             r2_tcs = trs[2].findall(f"{W}tc")
             r3_tcs = trs[3].findall(f"{W}tc")
-            vm_ok = (
-                r2_tcs[2].find(f"{W}tcPr/{W}vMerge") is not None
-                and r3_tcs[2].find(f"{W}tcPr/{W}vMerge") is not None
-            )
+            first = r2_tcs[2].find(f"{W}tcPr/{W}vMerge")
+            second = r3_tcs[2].find(f"{W}tcPr/{W}vMerge")
+            vm_ok = (first is not None and first.get(f"{W}val") == "restart"
+                     and second is not None and second.get(f"{W}val", "continue") == "continue")
+            active = set()
+            for row in trs:
+                current = set()
+                column = 0
+                for cell in row.findall(f"{W}tc"):
+                    span = cell.find(f"{W}tcPr/{W}gridSpan")
+                    width = int(span.get(f"{W}val", "1")) if span is not None else 1
+                    merge = cell.find(f"{W}tcPr/{W}vMerge")
+                    if merge is not None:
+                        kind = merge.get(f"{W}val", "continue")
+                        if kind != "restart" and (kind != "continue" or (column, width) not in active):
+                            vm_ok = False
+                        current.add((column, width))
+                    column += width
+                active = current
             if vm_ok:
                 add("table_structure", "pass", "Record table matches 5-row physical layout with intact sign-in vMerge.")
             else:
-                add("table_structure", "fail", "Sign-in column vertical merge (vMerge) is missing between row 2 and row 3.")
+                add("table_structure", "fail", "Sign-in column vertical merge (vMerge) is missing or inconsistent.")
         else:
             add(
                 "table_structure",
@@ -1393,7 +1417,7 @@ def _convert_docx_to_pdf_libreoffice(docx_path: Path, out_dir: Path) -> Path:
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
     if not soffice:
         raise FileNotFoundError("LibreOffice (soffice) not found")
-    with tempfile.TemporaryDirectory(prefix="qj-lo-profile-") as profile_dir:
+    with tempfile.TemporaryDirectory(prefix="qj-lo-profile-", dir=str(out_dir)) as profile_dir:
         profile_uri = Path(profile_dir).resolve().as_uri()
         cmd = [
             soffice,
@@ -1462,7 +1486,7 @@ def _render_pdf_to_pngs(pdf_path: Path, out_dir: Path, dpi: int) -> tuple[str, l
         )
         if proc.returncode != 0:
             raise RuntimeError(f"pdftoppm failed (rc={proc.returncode}): {proc.stderr.strip()}")
-        pages = sorted(out_dir.glob(f"{pdf_path.stem}_page-*.png"))
+        pages = list(out_dir.glob(glob.escape(pdf_path.stem) + "_page-*.png"))
         return "pdftoppm", pages
 
     try:
@@ -1508,17 +1532,51 @@ def _render_pdf_to_pngs(pdf_path: Path, out_dir: Path, dpi: int) -> tuple[str, l
     return "pymupdf", pages
 
 
-def render_docx_pages(docx_path: str, out_dir: str, dpi: int = 150) -> dict[str, Any]:
-    """Render each page of a DOCX to PNG via LibreOffice (or Windows Word COM fallback)."""
-    src = resolve_safe_path(docx_path, allow_default_template=True)
+def render_docx_pages(docx_path: str, out_dir: str | None = None, dpi: int = 150) -> dict[str, Any]:
+    src = resolve_safe_path(docx_path)
     if not src.is_file():
         raise FileNotFoundError(f"DOCX file not found: {src}")
-    if not isinstance(dpi, int) or not (72 <= dpi <= 300):
-        raise ValueError(f"dpi must be an integer between 72 and 300, got {dpi!r}")
+    if src.suffix.lower() != ".docx" or not zipfile.is_zipfile(src):
+        raise ValueError("Expected a valid .docx file")
+    try:
+        Document(str(src))
+    except Exception as exc:
+        raise ValueError("Invalid DOCX package") from exc
+    if type(dpi) is not int or not (72 <= dpi <= 300):
+        raise ValueError("dpi must be an integer between 72 and 300")
 
-    dest = resolve_safe_path(out_dir)
+    dest = resolve_safe_path(out_dir) if out_dir is not None else src.parent
+    if os.environ.get("QJ_ICH_DOCX_READONLY") == "1":
+        dest = src.parent
     dest.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".qj-preview-", dir=str(dest)) as tmp:
+        staging = Path(tmp) / "pages"
+        staging.mkdir(mode=0o700)
+        backend_pdf, pdf_path = _convert_pdf(src, staging)
+        if pdf_path.is_symlink() or pdf_path.parent != staging or not pdf_path.stat().st_size:
+            raise RuntimeError("Invalid PDF output")
+        backend_png, pages = _render_pdf_to_pngs(pdf_path, staging, dpi=dpi)
+        if not pages:
+            raise RuntimeError("No PNG pages generated")
+        pages.sort(key=lambda page: int(page.stem.rsplit("-", 1)[1]))
+        for number, page in enumerate(pages, 1):
+            if (page.parent != staging or page.is_symlink() or not page.is_file()
+                    or int(page.stem.rsplit("-", 1)[1]) != number):
+                raise RuntimeError("Missing or invalid preview page")
+            with Image.open(page) as image:
+                if image.format != "PNG":
+                    raise RuntimeError("Invalid preview PNG")
+                image.verify()
+        published = dest / Path(tmp).name[1:]
+        staging.rename(published)
+    return {
+        "source": str(src), "backend_pdf": backend_pdf, "backend_png": backend_png, "dpi": dpi,
+        "pdf_path": str(published / pdf_path.name), "page_count": len(pages),
+        "pages": [str(published / page.name) for page in pages],
+    }
 
+
+def _convert_pdf(src: Path, dest: Path) -> tuple[str, Path]:
     backend_pdf = ""
     pdf_path: Path | None = None
     errors: list[str] = []
@@ -1541,13 +1599,4 @@ def render_docx_pages(docx_path: str, out_dir: str, dpi: int = 150) -> dict[str,
             f"or Microsoft Word + pywin32 (Windows){detail}."
         )
 
-    backend_png, pages = _render_pdf_to_pngs(pdf_path, dest, dpi=dpi)
-    return {
-        "source": str(src),
-        "backend_pdf": backend_pdf,
-        "backend_png": backend_png,
-        "dpi": dpi,
-        "pdf_path": str(pdf_path),
-        "page_count": len(pages),
-        "pages": [str(p) for p in pages],
-    }
+    return backend_pdf, pdf_path

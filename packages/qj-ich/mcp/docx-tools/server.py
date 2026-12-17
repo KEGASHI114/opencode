@@ -124,11 +124,7 @@ TOOLS: list[dict[str, Any]] = [
                     "description": "现场照片路径列表（最多置入前 2 张）",
                 },
                 "signin_image": {"type": "string", "description": "签到表图片路径"},
-                "overwrite": {
-                    "type": "boolean",
-                    "default": False,
-                    "description": "是否允许覆盖已有文件；默认 false（自动递增 _v2/_v3）",
-                },
+                "overwrite": {"type": "boolean", "const": False, "default": False, "description": "仅允许 false，同名递增版本。"},
             },
             "required": ["output_path", "data"],
             "additionalProperties": False,
@@ -160,7 +156,7 @@ TOOLS: list[dict[str, Any]] = [
                 "out_dir": {"type": "string", "description": "输出 PDF/PNG 的目录路径"},
                 "dpi": {"type": "integer", "minimum": 72, "maximum": 300, "default": 150, "description": "渲染 DPI（默认 150）"},
             },
-            "required": ["docx_path", "out_dir"],
+            "required": ["docx_path"],
             "additionalProperties": False,
         },
     },
@@ -190,7 +186,7 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> Any:
             data=arguments["data"],
             photos=arguments.get("photos"),
             signin_image=arguments.get("signin_image"),
-            overwrite=bool(arguments.get("overwrite", False)),
+            overwrite=arguments.get("overwrite", False),
         )
     if name == "audit_activity_docx":
         return engine.audit_activity_docx(
@@ -200,21 +196,20 @@ def _dispatch_tool(name: str, arguments: dict[str, Any]) -> Any:
     if name == "render_docx_pages":
         return engine.render_docx_pages(
             docx_path=arguments["docx_path"],
-            out_dir=arguments["out_dir"],
+            out_dir=arguments.get("out_dir"),
             dpi=int(arguments.get("dpi", 150)),
         )
     raise KeyError(f"Unknown tool: {name}")
 
 
 def handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
-    req_id = req.get("id")
-    is_notification = "id" not in req
+    if "id" not in req:
+        return None
+    req_id = req["id"]
     method = req.get("method")
     params = req.get("params") or {}
 
     if not isinstance(method, str):
-        if is_notification:
-            return None
         return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32600, "message": "Invalid Request: missing method"}}
 
     if method == "initialize":
@@ -234,14 +229,12 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
     if method == "ping":
-        return None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": {}}
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
 
     if method == "tools/list":
-        return None if is_notification else {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
 
     if method == "tools/call":
-        if is_notification:
-            return None
         if not isinstance(params, dict) or not isinstance(params.get("name"), str):
             return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Invalid params"}}
         tool_name = params["name"]
@@ -282,8 +275,6 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
                 },
             }
 
-    if is_notification:
-        return None
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 

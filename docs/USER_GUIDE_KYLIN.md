@@ -6,12 +6,11 @@
 
 - **硬件与系统**：麒麟 9000C 等 `aarch64 / arm64` 电脑，银河麒麟桌面版 V10 SP1（`glibc >= 2.31`）。
 - **基础安装包**：`qujiang-ich-assistant-<版本>-linux-arm64.deb`（备用免安装包：`.AppImage`）。
-- **可选依赖**（建议联网安装，用于 Word 生成与 PDF/PNG 预览；Ubuntu 20.04 / 银河麒麟 V10 软件源不含 `python3-docx`，需通过 `pip3` 安装）：
+- **离线依赖**　请管理员准备适用于 Python 3.8.10、Linux ARM64 的应用专用环境。Word 生成需要 `python-docx 1.1.2`、`typing-extensions 4.13.2`、`lxml 6.0.2` 和 `Pillow 10.4.0`。从离线包安装时使用该环境的解释器和已验收的本地依赖目录，例如下方命令中的 `wheelhouse`。启动器、同步程序和三套 MCP 要使用同一个解释器。
   ```bash
-  sudo apt-get update
-  sudo apt-get install -y python3 python3-pip python3-lxml python3-pil libxkbcommon-x11-0 libreoffice-writer poppler-utils
-  sudo pip3 install -i https://pypi.tuna.tsinghua.edu.cn/simple "python-docx>=1.1.0,<2.0"
+  python3 -m pip install --no-index --find-links ./wheelhouse -r /opt/qj-ich/mcp/docx-tools/requirements.txt
   ```
+- **预览与名录**　桌面需要 `libxkbcommon-x11-0`。推荐随包准备 LibreOffice Writer、Poppler 的 `pdftoppm` 和宋体。请核对 `/opt/qj-ich/templates/activity/` 下由离线包注入的默认模板（`defaults.json` 中 `default_template`，默认回退 `default-template.docx`）、`/opt/qj-ich/knowledge/tokenizer.py` 和 `/opt/qj-ich/data/catalog.db`。SQLite 缺少 FTS5 时会改用普通文本匹配，检索可能变慢。
 - **推荐字体**：系统如缺少宋体，请按馆内合规方式安装宋体字体（`SimSun`）；仅装 `fonts-noto-cjk` 时 LibreOffice 会回退到行高略大的 `Noto Sans CJK SC`，预览时可能把第 1 页表格末行挤到第 2 页（在已装宋体的 WPS / Word 中仍为 2 页）。
 
 ## 2. 一键安装（离线包 + .deb）
@@ -33,10 +32,12 @@ sudo bash install-kylin.sh \
 - `admin`：完整管理权限（可自定义模型与开发工具）。
 
 安装完成后，程序与配置位于：
-- 应用主程序：`/usr/bin/qujiang-ich-assistant`（与原版 OpenCode 完全隔离，互不冲突）
+- 应用主程序：`/usr/bin/qujiang-ich-assistant`，请通过馆内启动器运行
 - 启动器：`/usr/local/bin/qj-ich`（自动隔离状态目录、加载 `/etc/qj-ich` 托管策略、关闭自动更新、启用仅元数据审计）
 - 运行时与名录库：`/opt/qj-ich/`（root 只读）
-- 系统托管配置：`/etc/qj-ich/`（root 只读）
+- 管理员维护 `/etc/qj-ich/defaults.json` 中的 `installed_role`，以及 `/etc/qj-ich/opencode.json` 中的角色策略、智能体和工具。四个角色均隐藏 Build 和 Plan。管理员仍可管理供应商。
+- 馆内用户配置默认写在 `~/.config/qj-ich/opencode/opencode.json`。启动器应将 `OPENCODE_CONFIG_DIR` 指向其父目录，禁用项目配置。请保留原版 OpenCode 目录。出现 JSON 格式错误时请先备份并修复提示中的文件，程序会保留原文件。
+- Word 默认只访问当前用户的 Documents、Desktop、Downloads 和已配置的 Rune 文档目录。管理员可用 `QJ_ICH_ALLOWED_ROOTS` 指定授权目录，在麒麟上用冒号分隔。系统模板仅供读取。每次预览生成独立目录，校对和只读角色的预览保存在原文档所在目录下的私有子目录中。
 
 ## 3. 启动与首次登录
 
@@ -47,19 +48,30 @@ sudo bash install-kylin.sh \
      ```
 2. 首次登录可直接点击首屏底部的 **「登录中心账号」** 或右上角标题栏 **「登录账号」** 按钮（也可在「设置 → 非遗中心账号」或输入 `/ich` 进入）。发起任意对话后，点击右上角 **「非遗工作台」** 或输入 `/ich` 可在右侧展开快捷面板。
 3. 在「中心账号与同步」区域填入管理员提供的用户名与临时密码（中心 Hub 地址已由私有数据包自动预填），点击 **登录**。
-4. **首次登录强制改密**：输入临时密码及至少 8 位新密码并保存。修改成功后将自动同步个人子 API Key（保存于 `~/.config/qj-ich/api_key.txt`，权限 `0600`）与最新模型清单。
+4. **首次登录强制改密**：输入临时密码及至少 8 位新密码并保存。修改成功后将自动同步账号已分配的个人子 API Key（保存于 `~/.config/qj-ich/api_key.txt`，权限 `0600`）与最新模型清单。
 5. 也可在终端手动执行登录与同步：
    ```bash
-   python3 /opt/qj-ich/client/hub_sync.py login --username <你的用户名>
+   python3 /opt/qj-ich/client/hub_sync.py login
+   python3 /opt/qj-ich/client/hub_sync.py change-password
    python3 /opt/qj-ich/client/hub_sync.py sync
+   python3 /opt/qj-ich/client/hub_sync.py status
    python3 /opt/qj-ich/client/hub_sync.py test
    ```
 
+   已完成首次改密的账号可跳过 `change-password`。密码按提示输入。中心地址从管理员配置读取，跨机器访问请使用 HTTPS。换中心需重新登录。
+6. 如果本机安装权限高于账号授权，同步会拒绝生效并清理托管密钥和配置。请管理员按提示用 `--role` 重装离线包。反过来，账号权限较高时仍以本机权限为上限。旧安装包提示角色未知时，请安排升级。
+7. `has_api_key=false` 表示没有可用的本地密钥，请管理员核对分配状态后再同步。若配置或密钥文件缺失，重新同步会自动拉取。需要强制刷新可运行 `python3 /opt/qj-ich/client/hub_sync.py sync --force`。自检会区分必需项和可选项，密钥文件检查无法证明网关已接受该密钥。
+8. 共用电脑时先结束任务，再运行 `python3 /opt/qj-ich/client/hub_sync.py logout`。若返回 `remote_revoked=false`，本机已退出，中心会话未确认撤销，请联系管理员核实。首次登录中心或切换身份会清理旧密钥，离线用户请事先确认可以重新领取。
+
 > 若使用离线子密钥模式（不连接中心 Hub），由当前用户（**不要用 sudo**）保存管理员分配的子 Key：
 > ```bash
-> mkdir -p ~/.config/qj-ich
-> printf '%s' '你的子Key' > ~/.config/qj-ich/api_key.txt
-> chmod 600 ~/.config/qj-ich/api_key.txt
+> umask 077
+> cfg="${QJ_ICH_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/qj-ich}"
+> mkdir -p "$cfg"
+> read -rs -p '请输入离线子密钥 ' key
+> printf '%s' "$key" > "$cfg/api_key.txt"
+> unset key
+> chmod 600 "$cfg/api_key.txt"
 > ```
 
 ## 4. 四大核心业务入口
@@ -76,17 +88,19 @@ sudo bash install-kylin.sh \
 ## 5. 模型档位与隐私边界
 
 - 所有智能体均通过虚拟档位（`馆内模型档位`：`默认档位` / `识图档位（私有）` / `撰稿档位` / `快速档位`）调用模型，无需关心底层模型名；管理员在中心后台发布新模型清单后，点击 **「刷新清单」** 即可生效。
-- `ich/vision` 档位默认强制要求 `privacy_tier: "private"`，防止现场照片与签到表被发送至公有云模型。
+- `ich/default`、`ich/writer`、`ich/vision` 要求供应商和模型均为私有级别，模型与变体不得另行指定网关。管理员须核实实际网关和部署位置。含照片、签到表或内部文稿的会话请勿切换至公有模型。
 - 仅管理员可在中心后台增删外部模型供应商；普通编辑与复核账号无法自行接入外部模型。
-- **审计零正文**：审计队列仅记录时间戳、用户名、角色、智能体、工具名、状态与耗时等元数据，**绝不**上传聊天正文、提示词、图片、手机号或身份证号。
-- **受控联网**：`qj-ich-search` 工具会在出网前自动拦截手机号、身份证号、邮箱、内网 IP、密钥与签到表词条，并屏蔽所有内网/本机 SSRF 地址。
+- **审计日志**　仅上传时间戳、智能体、工具名、状态与耗时等允许的元数据，中心按登录账号归属。未登录事件单独归档。管理员可通过 `status` 查看待上传数量和死信数量。死信指多次失败或格式被拒、需要人工检查的记录。
+- **受控联网**　普通编辑仅能通过 `qj-ich-search` 检索公开资料。查询词、网页路径、查询参数和重定向目标会检查常见敏感信息。网页连接仅使用已核验的公网地址。管理员显式配置的 SearXNG 检索入口可位于内网。发送前仍需人工去除姓名等隐私信息。
 
 ## 6. 管理员日常维护（中心主机）
 
 1. 在本地主机上，模型引擎、多 Key 网关与中心 Hub 均仅监听 `127.0.0.1`，通过 `BasaltPanel` 统一启停。
 2. 首次启动中心 Hub 后，初始随机管理员密码位于 Hub 数据目录的 `initial_admin.txt`；首次登录后台修改密码后该文件会自动删除。
 3. 在中心后台可完成：新建/停用/删除成员账号（自动联动网关子 Key 启停与删除）、重置密码、轮换子 Key、发布模型清单版本、调整角色策略、按条件筛选并导出审计 CSV（已防公式注入）。
-4. 更新馆内名录库时，在离线主机重新执行 `ingest_catalog.py`（默认自动脱敏手机号与身份证号），并重新构建 `qj-ich-private-bundle.tar.gz` 下发。
+   - 管理员重置成员密码时会撤销旧会话并删除原网关子密钥。需要模型权限的成员请重新分配子密钥，再让成员改密、同步。若提示桥接失败，请先核对网关文件和密钥 ID，确认修复后重试。
+   - 审计支持按页查看。CSV 每批最多 50,000 条，看到截断提示后请保持筛选条件不变，按「继续导出」直至完成。导出期间新增的记录在下一次新导出中查看。
+4. 升级后请在离线主机重新执行 `ingest_catalog.py`，用新库替换原 `catalog.db` 并重新分发。旧库不会自行消除正文切块边界、文件名或标题中的个人信息。
 5. **证书续期提醒**：定期在 `BasaltPanel`「连接测试」页检查 HTTPS 证书剩余天数，并在到期前续期。
 
 ## 7. 常见问题
@@ -94,7 +108,7 @@ sudo bash install-kylin.sh \
 - **Q：双击图标没反应、白屏，或提示 `libxkbcommon-x11.so.0 could not be loaded`？**
   先安装 X11 键盘依赖 `sudo apt-get install -y libxkbcommon-x11-0`；若仍遇到黑屏/花屏，请改用 **「衢江区非遗馆智能平台（兼容渲染模式）」**，或在终端执行 `RUNE_CPU_FIRST=only qj-ich` 查看日志。
 - **Q：提示缺少 `python-docx` 或 `Pillow`？**
-  先安装系统依赖 `sudo apt-get install -y python3-pip python3-lxml python3-pil`，再用清华源安装 `python-docx`：`sudo pip3 install -i https://pypi.tuna.tsinghua.edu.cn/simple "python-docx>=1.1.0,<2.0"`（也可使用 `-r /opt/qj-ich/mcp/docx-tools/requirements.txt`）。
+  请管理员按第一节检查离线依赖，使用实际启动 MCP 的 Python 执行 `python3 -c "import docx, PIL.Image, lxml.etree, typing_extensions"`，再运行 `hub_sync.py test` 核对各项结果。
 - **Q：活动记录预览时第 1 页末行溢出成 3 页？**
   确认系统已安装宋体字体（`SimSun`；缺少宋体时 LibreOffice 回退到 `Noto Sans CJK SC` 会导致行高偏大），并检查「活动简介」「活动背景」「活动内容及流程」是否过长；可让 `材料校对员` 或 `活动材料专员` 精简后重新生成。
 - **Q：提示「当前用户不能修改 `/etc/qj-ich/opencode.json`」或角色变更未生效？**

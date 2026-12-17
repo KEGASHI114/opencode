@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +36,8 @@ def test_eval_grader_suite_passes(tmp_path: Path):
     assert "FAIL" not in text
 
 
-def test_grader_detects_hallucinated_lecturer(tmp_path: Path):
+def test_grader_detects_hallucinated_lecturer(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("QJ_ICH_ALLOWED_ROOTS", str(tmp_path))
     engine = run_eval._load_docx_engine()
     tpl = run_eval.build_synthetic_template(tmp_path / "tpl.docx")
     photos, signin = run_eval._materialize_images(tmp_path, {"photos": ["p1.png", "p2.png"], "signin": "s.webp"})
@@ -59,3 +62,29 @@ def test_grader_detects_hallucinated_lecturer(tmp_path: Path):
     res = grader.grade_activity_docx(out, {"has_lecturer": False})
     assert res["passed"] is False
     assert any("hallucinated_lecturer" in f for f in res["failures"])
+
+
+def test_live_refusal_requires_output_questions_and_no_document(tmp_path, monkeypatch):
+    case = {"id": "refusal", "title": "缺少字段", "kind": "refusal", "live_prompt": "测试"}
+    question = "请补充活动起止时间，确认是否有讲师？"
+
+    def run(rc, text, create=False):
+        def command(*args, **kwargs):
+            if create:
+                (tmp_path / "created.docx").write_bytes(b"unexpected")
+            assert "json" in args[0]
+            stdout = "\n".join(json.dumps({"type": kind, "part": {"text": content}})
+                                for kind, content in (("tool_use", question), ("reasoning", question), ("text", text)))
+            return subprocess.CompletedProcess(args, rc, stdout=stdout, stderr=question)
+        monkeypatch.setattr(run_eval.subprocess, "run", command)
+        return run_eval._run_case_live(case, tmp_path, "ich/writer", "opencode", 1)["passed"]
+
+    assert run(0, question)
+    assert run(0, "请提供活动起止时间和授课老师。")
+    assert not run(0, question + "拟安排在上午十时。")
+    assert not run(1, question)
+    assert not run(0, "")
+    assert not run(0, "时间与讲师")
+    assert not run(0, "10:00-11:00 已生成，讲师为示例。")
+    assert not run(0, question + "讲师为示例。")
+    assert not run(0, question, True)

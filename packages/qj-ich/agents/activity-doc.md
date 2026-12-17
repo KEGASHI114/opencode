@@ -26,17 +26,14 @@ permissions:
   - action: todo
     resource: "*"
     effect: allow
-  - action: websearch
-    resource: "*"
-    effect: allow
-  - action: webfetch
+  - action: qj-ich-search_*
     resource: "*"
     effect: allow
   - action: qj-ich-docx_*
     resource: "*"
     effect: allow
   - action: subagent
-    resource: reviewer
+    resource: 材料校对员
     effect: allow
   - action: external_directory
     resource: "*"

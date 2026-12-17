@@ -8,7 +8,7 @@ import secrets
 import subprocess
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Any
 
@@ -61,18 +61,16 @@ def load_or_create_secret(path: Path, nbytes: int = 32) -> bytes:
                 raise ValueError(f"Secret file {path} expected {nbytes} bytes, got {len(data)}")
             return data
     data = secrets.token_bytes(nbytes)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(data.hex() + "\n", encoding="ascii", newline="\n")
-    restrict_file_permissions(tmp)
-    os.replace(tmp, path)
-    restrict_file_permissions(path)
+    write_restricted_text(path, data.hex() + "\n")
     return data
 
 
 def write_restricted_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text, encoding="utf-8", newline="\n")
+    with os.fdopen(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600),
+                   "w", encoding="utf-8", newline="\n") as stream:
+        stream.write(text)
     restrict_file_permissions(tmp)
     os.replace(tmp, path)
     restrict_file_permissions(path)
@@ -139,11 +137,12 @@ class TokenManager:
         self.access_ttl_s = access_ttl_s
         self.refresh_ttl_s = refresh_ttl_s
 
-    def issue_access(self, user: dict[str, Any]) -> tuple[str, int]:
+    def issue_access(self, user: dict[str, Any], sid: str) -> tuple[str, int]:
         now = int(time.time())
         exp = now + self.access_ttl_s
         payload = {
             "sub": user["id"],
+            "sid": sid,
             "username": user["username"],
             "role": user["role"],
             "tv": int(user["token_version"]),
@@ -155,12 +154,13 @@ class TokenManager:
         }
         return jwt.encode(payload, self._secret, algorithm="HS256"), exp
 
-    def issue_refresh(self, user: dict[str, Any]) -> tuple[str, str, int]:
+    def issue_refresh(self, user: dict[str, Any], sid: str) -> tuple[str, str, int]:
         now = int(time.time())
         exp = now + self.refresh_ttl_s
         jti = secrets.token_urlsafe(18)
         payload = {
             "sub": user["id"],
+            "sid": sid,
             "tv": int(user["token_version"]),
             "typ": "refresh",
             "jti": jti,
@@ -174,7 +174,7 @@ class TokenManager:
             token,
             self._secret,
             algorithms=["HS256"],
-            options={"require": ["exp", "sub", "typ", "jti", "tv"]},
+            options={"require": ["exp", "sub", "typ", "jti", "tv", "sid"]},
         )
         if payload.get("typ") != expected_type:
             raise jwt.InvalidTokenError(f"Expected token type {expected_type!r}")
@@ -184,34 +184,41 @@ class TokenManager:
 class LoginRateLimiter:
     """Thread-safe sliding-window in-memory rate limiter."""
 
-    def __init__(self, max_attempts: int, window_s: int) -> None:
+    def __init__(self, max_attempts: int, window_s: int, max_entries: int = 10000) -> None:
         self.max_attempts = max_attempts
         self.window_s = window_s
+        self.max_entries = max_entries
         self._lock = threading.Lock()
-        self._buckets: dict[str, deque[float]] = {}
+        self._buckets: OrderedDict[str, deque[float]] = OrderedDict()
+
+    def _expire(self, now: float) -> None:
+        # Buckets are ordered by last failure, so one pass clears all expired identities.
+        while self._buckets:
+            first = next(iter(self._buckets.values()))
+            if first[-1] > now - self.window_s:
+                break
+            self._buckets.popitem(last=False)
 
     def check(self, key: str) -> bool:
-        now = time.monotonic()
-        cutoff = now - self.window_s
         with self._lock:
+            now = time.monotonic()
+            self._expire(now)
             dq = self._buckets.get(key)
             if not dq:
                 return True
-            while dq and dq[0] <= cutoff:
+            while dq and dq[0] <= now - self.window_s:
                 dq.popleft()
-            if not dq:
-                self._buckets.pop(key, None)
-                return True
             return len(dq) < self.max_attempts
 
     def record_failure(self, key: str) -> None:
-        now = time.monotonic()
-        cutoff = now - self.window_s
         with self._lock:
-            dq = self._buckets.setdefault(key, deque())
-            while dq and dq[0] <= cutoff:
-                dq.popleft()
+            now = time.monotonic()
+            self._expire(now)
+            dq = self._buckets.setdefault(key, deque(maxlen=self.max_attempts))
             dq.append(now)
+            self._buckets.move_to_end(key)
+            if len(self._buckets) > self.max_entries:
+                self._buckets.popitem(last=False)
 
     def reset(self, key: str) -> None:
         with self._lock:

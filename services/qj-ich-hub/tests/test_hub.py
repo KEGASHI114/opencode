@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import copy
+from concurrent.futures import ThreadPoolExecutor
+import secrets
+import sqlite3
 import json
 import sys
 from pathlib import Path
@@ -168,7 +171,8 @@ def test_user_lifecycle_key_bridge_rbac_and_bootstrap_etag(tmp_path: Path):
     assert bdata["role"] == "editor"
     assert bdata["bound_api_key"].startswith("sk-" + "llm-")
     assert bdata["opencode_config"]["providers"]["basalt"]["settings"]["baseURL"] == "https://example.invalid/llm/v1"
-    assert set(bdata["opencode_config"]["mcp"]["servers"].keys()) == {"qj-ich-docx", "qj-ich-archive", "qj-ich-search"}
+    assert set(bdata["opencode_config"]) == {"providers", "model", "default_agent"}
+    assert "apiKey" not in bdata["models_manifest"]["providers"]["basalt"]["settings"]
 
     rb304 = client.get("/ich-hub/api/v1/bootstrap", headers={**_auth_header(ed_tok), "If-None-Match": etag})
     assert rb304.status_code == 304
@@ -294,3 +298,157 @@ def test_refresh_rotation_logout_and_reviewer_readonly_rbac(tmp_path: Path):
         lo = client.post("/ich-hub/api/v1/auth/logout", headers=_auth_header(rr.json()["access_token"]), json={"refresh_token": rt2})
         assert lo.status_code == 200
         assert client.post("/ich-hub/api/v1/auth/refresh", json={"refresh_token": rt2}).status_code == 401
+
+
+API = "/ich-hub/api/v1"
+
+
+def _member(client, admin):
+    result = client.post(API + "/admin/users", headers=admin,
+                         json={"username": "member", "display_name": "示例账号"}).json()
+    first = result["initial_password"]
+    login = client.post(API + "/auth/login", json={"username": "member", "password": first}).json()
+    session = client.post(API + "/auth/change-password", headers=_auth_header(login["access_token"]),
+                          json={"current_password": first, "new_password": secrets.token_urlsafe(16)}).json()
+    return session
+
+
+def test_atomic_refresh_and_access_revocation(tmp_path):
+    app = create_app(_make_settings(tmp_path))
+    client = TestClient(app)
+    session = _member(client, _auth_header(_login_and_change_admin(client)))
+
+    def rotate(_):
+        return client.post(API + "/auth/refresh", json={"refresh_token": session["refresh_token"]})
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        replies = list(workers.map(rotate, range(2)))
+    assert sorted(r.status_code for r in replies) == [200, 401]
+    fresh = next(r.json() for r in replies if r.status_code == 200)
+    auth = _auth_header(fresh["access_token"])
+    assert client.post(API + "/auth/logout", headers=auth).status_code == 200
+    for tokens in (session, fresh):
+        assert client.get(API + "/bootstrap", headers=_auth_header(tokens["access_token"])).status_code == 401
+        assert client.post(API + "/auth/refresh", json={"refresh_token": tokens["refresh_token"]}).status_code == 401
+
+
+def test_gateway_failure_rollback_and_reset_revokes_all(tmp_path, monkeypatch):
+    app = create_app(_make_settings(tmp_path))
+    client = TestClient(app)
+    admin = _auth_header(_login_and_change_admin(client))
+    session = _member(client, admin)
+    member = session["user"]
+    url = API + "/admin/users/" + member["id"]
+    rt = app.state.runtime
+    path = rt.key_bridge.keys_path
+    before = json.loads(path.read_text(encoding="utf8"))["keys"]
+    with monkeypatch.context() as m:
+        m.setattr(rt.key_bridge, "delete_key", lambda _: False)
+        m.setattr(rt.key_bridge, "set_enabled", lambda *_: False)
+        assert client.delete(url, headers=admin).status_code == 503
+        assert client.patch(url, headers=admin, json={"enabled": False}).status_code == 503
+        assert client.post(url + "/rotate-key", headers=admin).status_code == 503
+        assert rt.db.get_user_by_id(member["id"])["enabled"]
+        assert json.loads(path.read_text(encoding="utf8"))["keys"] == before
+
+    def fail_bind(*args, **kwargs):
+        raise sqlite3.OperationalError("simulated failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(rt.db, "update_user", fail_bind)
+        assert client.post(url + "/rotate-key", headers=admin).status_code == 503
+        assert json.loads(path.read_text(encoding="utf8"))["keys"] == before
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        rotations = list(pool.map(lambda _: client.post(url + "/rotate-key", headers=admin), range(2)))
+    assert all(response.status_code == 200 for response in rotations)
+    keys = json.loads(path.read_text(encoding="utf8"))["keys"]
+    assert len(keys) == 1 and keys[0]["id"] == rt.db.get_user_by_id(member["id"])["bound_key_id"]
+    reset = client.patch(url, headers=admin, json={"generate_password": True})
+    assert reset.status_code == 200 and reset.json()["user"]["bound_key_id"] is None
+    assert not json.loads(path.read_text(encoding="utf8"))["keys"]
+    assert client.get(API + "/auth/me", headers=_auth_header(session["access_token"])).status_code == 401
+    assert client.post(API + "/auth/refresh", json={"refresh_token": session["refresh_token"]}).status_code == 401
+
+
+def test_gateway_malformed_never_overwritten(tmp_path):
+    from qj_ich_hub.key_bridge import BasaltKeyBridge
+
+    bridge = BasaltKeyBridge(tmp_path)
+    for doc in ([], {}, {"keys": None}, {"keys": {}}, {"keys": [None]}, {"keys": [{}]}):
+        data = json.dumps(doc)
+        bridge.keys_path.write_text(data, encoding="utf8")
+        with pytest.raises(ValueError):
+            bridge.issue_key("example")
+        assert bridge.keys_path.read_text(encoding="utf8") == data
+
+
+def test_manifest_publish_preflights_every_role_and_mode(tmp_path, monkeypatch):
+    app = create_app(_make_settings(tmp_path))
+    client = TestClient(app)
+    admin = _auth_header(_login_and_change_admin(client))
+    url = API + "/admin/models"
+    current = client.get(url, headers=admin).json()["current"]
+    for bad in (None, {"settings": []}, {"headers": {"authorization": "literal"}},
+                {"settings": {"apiKey": "literal"}}, {"headers": {"x-api-key": "literal"}}):
+        manifest = copy.deepcopy(current["manifest"])
+        manifest["providers"]["basalt"]["models"]["extra"] = bad
+        assert client.post(url, headers=admin, json={"manifest": manifest}).status_code == 400
+    invalid = {"policies": [{"action": "plugin.use", "effect": "ask", "resource": "*"}]}
+    assert client.put(API + "/admin/policies/editor", headers=admin, json={"policy": invalid}).status_code == 400
+    cm = app.state.runtime.cm
+    compile_config = cm.compile_opencode_config
+    calls = []
+
+    def compile_probe(*args, **kwargs):
+        calls.append((kwargs["role_policy"]["role"], kwargs["mode"]))
+        if len(calls) == 12:
+            raise cm.ManifestError("simulated failure")
+        return compile_config(*args, **kwargs)
+
+    monkeypatch.setattr(cm, "compile_opencode_config", compile_probe)
+    assert client.post(url, headers=admin, json={"manifest": current["manifest"]}).status_code == 400
+    assert set(calls) == {(role, mode) for role in cm.DEFAULT_AGENT_BY_ROLE for mode in cm.MODES}
+    assert client.get(url, headers=admin).json()["current"] == current
+
+
+def test_export_page_counts_and_truncation(tmp_path):
+    client = TestClient(create_app(_make_settings(tmp_path)))
+    admin = _auth_header(_login_and_change_admin(client))
+    events = [{"event_id": str(i), "event_type": "tool.call", "ts": "2026-12-16T12:00:00Z",
+               "status": "ok", "tool": "item-" + str(i)} for i in range(3)]
+    assert client.post(API + "/audit/batch", headers=admin, json={"events": events}).status_code == 200
+    route = API + "/admin/audit.csv?limit=2"
+    first = client.get(route, headers=admin)
+    assert first.headers["X-Audit-Truncated"] == "true"
+    assert first.headers["X-Audit-Total"] == "3" and first.headers["X-Audit-Exported"] == "2"
+    newer = dict(events[0], event_id="new", tool="latest")
+    assert client.post(API + "/audit/batch", headers=admin, json={"events": [newer]}).status_code == 200
+    more = "&offset=" + first.headers["X-Audit-Next-Offset"] + "&max_id=" + first.headers["X-Audit-Max-Id"]
+    last = client.get(route + more, headers=admin)
+    assert last.headers["X-Audit-Total"] == "3" and last.headers["X-Audit-Exported"] == "1"
+    assert last.headers["X-Audit-Truncated"] == "false"
+    assert "item-0" in last.text and "item-0" not in first.text
+    assert client.get(API + "/admin/audit.csv?limit=50001", headers=admin).status_code == 422
+
+
+def test_limiter_capacity_expiry_and_independent_buckets(tmp_path, monkeypatch):
+    from qj_ich_hub import security
+    from qj_ich_hub.app import _client_ip
+    from starlette.requests import Request
+
+    timer = security.LoginRateLimiter(2, 10, max_entries=3)
+    with monkeypatch.context() as m:
+        m.setattr(security.time, "monotonic", lambda: 1)
+        for i in range(10):
+            timer.record_failure(str(i))
+        assert len(timer._buckets) == 3
+        m.setattr(security.time, "monotonic", lambda: 11)
+        assert timer.check("different") and not timer._buckets
+    request = Request({"type": "http", "client": ("::1", 1), "headers": [(b"x-forwarded-for", b"192.0.2.1")]})
+    assert _client_ip(request, False) == "::1"
+    assert _client_ip(request, True) == "192.0.2.1"
+    client = TestClient(create_app(_make_settings(tmp_path, rate_limit=2)))
+    for i, name in enumerate(("one", "two", "three")):
+        reply = client.post(API + "/auth/login", json={"username": name, "password": secrets.token_urlsafe()})
+        assert reply.status_code == (401 if i < 2 else 429)

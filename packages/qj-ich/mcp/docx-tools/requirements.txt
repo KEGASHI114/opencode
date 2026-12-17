@@ -1,2 +1,7 @@
-python-docx>=1.1.0,<2.0
-Pillow>=7.0.0
+# Kylin V10 SP1, CPython 3.8 (use the ARM64 offline wheel set).
+python-docx==1.1.2; python_version == "3.8"
+typing-extensions==4.13.2; python_version == "3.8"
+lxml==6.0.2; python_version == "3.8"
+Pillow==10.4.0; python_version == "3.8"
+python-docx>=1.1.0,<2.0; python_version > "3.8"
+Pillow>=9.2; python_version > "3.8"

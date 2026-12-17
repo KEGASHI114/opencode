@@ -86,7 +86,7 @@ class HubSettings:
             refresh_ttl_s=max(3600, int(os.environ.get("QJ_HUB_REFRESH_TTL", str(14 * 86400)))),
             login_rate_limit=max(1, int(os.environ.get("QJ_HUB_LOGIN_RATE_LIMIT", "10"))),
             login_rate_window_s=max(10, int(os.environ.get("QJ_HUB_LOGIN_RATE_WINDOW", "60"))),
-            trust_proxy_headers=os.environ.get("QJ_HUB_TRUST_PROXY_HEADERS", "1").strip() == "1",
+            trust_proxy_headers=os.environ.get("QJ_HUB_TRUST_PROXY_HEADERS", "0").strip() == "1",
             web_dir=SERVICE_ROOT / "web",
             mcp_docx_server=os.environ.get("QJ_HUB_MCP_DOCX_SERVER", "/opt/qj-ich/mcp/docx-tools/server.py"),
             mcp_default_template=os.environ.get(

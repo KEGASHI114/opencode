@@ -161,3 +161,32 @@ def test_search_mcp_stdio_handshake():
     assert lines[0]["result"]["serverInfo"]["name"] == "qj-ich-search"
     assert lines[2]["result"]["isError"] is False
     assert lines[3]["result"]["isError"] is True
+
+
+def test_url_pii_redirect_and_non_global(monkeypatch):
+    monkeypatch.setenv("QJ_ICH_SEARCH_PROVIDER", "duckduckgo")
+    for path in ("/%E7%AD%BE%E5%88%B0%E8%A1%A8", "/?q=example%2540example.invalid", "/?tel=%31" + "3812345678"):
+        url = "https://example.invalid" + path
+        with pytest.raises(ws.QueryBlockedError):
+            ws.fetch_public_page(url)
+        with pytest.raises(ws.QueryBlockedError):
+            ws._SafeRedirectHandler().redirect_request(ws.urllib.request.Request("https://example.invalid/"),
+                                                        None, 302, "", {}, path)
+    for address in ("100.64.0.1", "100.127.255.254", "169.254.0.1", "127.0.0.2", "fc00::1", "::ffff:100.64.0.1"):
+        assert ws._is_forbidden_ip(address)
+    for site in ("museum.example.invalid", "bwg.invalid", "museum.invalid.example.invalid"):
+        assert not ws.rank_results([{"url": "https://" + site}], authoritative_only=True)
+
+
+def test_connection_checks_pinned_address_and_preserves_host(monkeypatch):
+    calls = []
+    def resolve(host, port, **kwargs):
+        calls.append(host)
+        return [(ws.socket.AF_INET, ws.socket.SOCK_STREAM, 0, "", ("100.64.0.1", port))]
+    monkeypatch.setattr(ws.socket, "getaddrinfo", resolve)
+    with pytest.raises(ws.UnsafeUrlError):
+        ws.fetch_public_page("https://example.invalid/page")
+    assert calls == ["example.invalid"]
+    with pytest.raises(ws.UnsafeUrlError):
+        ws._search_duckduckgo("工艺")
+    assert len(calls) == 2

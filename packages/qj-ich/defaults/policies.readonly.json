@@ -6,6 +6,7 @@
     { "action": "experimental.server.pair", "resource": "*", "effect": "deny" },
     { "action": "integration.connect", "resource": "*", "effect": "deny" },
     { "action": "integration.use", "resource": "*", "effect": "deny" },
+    { "action": "plugin.use", "resource": "*", "effect": "deny" },
     { "action": "provider.use", "resource": "*", "effect": "deny" },
     { "action": "mcp.use", "resource": "*", "effect": "deny" },
     { "action": "mcp.use", "resource": "qj-ich-archive", "effect": "allow" },

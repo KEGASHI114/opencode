@@ -23,6 +23,11 @@ if str(MCP_DIR) not in sys.path:
 import engine  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def allowed_folder(monkeypatch, tmp_path):
+    monkeypatch.setenv("QJ_ICH_ALLOWED_ROOTS", str(tmp_path))
+
+
 def _make_synthetic_template(path: Path) -> Path:
     """Build a synthetic .docx matching the exact 5-row physical geometry & known template traps."""
     doc = Document()
@@ -421,3 +426,119 @@ def test_mcp_stdio_server_handshake_and_call(tmp_path: Path):
     finally:
         proc.stdin.close()
         proc.wait(timeout=10)
+
+
+def test_parallel_generation_cannot_replace_output(tmp_path):
+    tpl = _make_synthetic_template(tmp_path / "tpl.docx")
+    out = tmp_path / "approved.docx"
+    out.write_bytes(b"hand edited")
+    args = dict(template_path=str(tpl), output_path=str(out), data=_sample_data())
+    for invalid in (True, "false", 0, None):
+        with pytest.raises(ValueError, match="overwrite"):
+            engine.fill_activity_docx(**args, overwrite=invalid)
+    requests = [json.dumps({"jsonrpc": "2.0", "id": n, "method": "tools/call",
+                           "params": {"name": "fill_activity_docx", "arguments": args}}).encode() + b"\n"
+                for n in range(2)]
+    procs = [subprocess.Popen([sys.executable, str(MCP_DIR / "server.py")], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in requests]
+    for proc, msg in zip(procs, requests):
+        proc.stdin.write(msg)
+        proc.stdin.flush()
+    for proc in procs:
+        stdout, stderr = proc.communicate(timeout=20)
+        assert proc.returncode == 0, stderr
+        assert not json.loads(stdout)["result"]["isError"]
+    assert out.read_bytes() == b"hand edited"
+    assert all(zipfile.is_zipfile(tmp_path / f"approved_v{i}.docx") for i in (2, 3))
+
+
+def test_render_isolates_old_pages_and_rejects_invalid_output(tmp_path, monkeypatch):
+    src = _make_synthetic_template(tmp_path / "[preview].docx")
+    dest = tmp_path / "[old]"
+    dest.mkdir()
+    old = dest / "[preview]_page-3.png"
+    old.write_bytes(b"old")
+    numbers = [2, 1]
+
+    def convert(docx, folder):
+        assert folder != dest
+        pdf = folder / (docx.stem + ".pdf")
+        pdf.write_bytes(b"%PDF-")
+        return "fixture", pdf
+
+    def rasterize(cmd, **kwargs):
+        for number in numbers:
+            Image.new("RGB", (4, 4)).save(f"{cmd[-1]}-{number}.png")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(engine, "_convert_pdf", convert)
+    monkeypatch.setattr(engine.shutil, "which", lambda _: "pdftoppm")
+    monkeypatch.setattr(engine.subprocess, "run", rasterize)
+    result = engine.render_docx_pages(str(src), str(dest))
+    assert result["page_count"] == 2 and result["pages"][0].endswith("-1.png")
+    assert old.read_bytes() == b"old"
+    assert all(Path(p).is_file() and Path(p).parent.parent == dest for p in result["pages"])
+    for sequence in ([], [1, 3]):
+        numbers[:] = sequence
+        with pytest.raises(RuntimeError):
+            engine.render_docx_pages(str(src), str(dest))
+    assert len(list(dest.iterdir())) == 2
+    invalid = tmp_path / "invalid.docx"
+    invalid.write_bytes(b"not a document")
+    with pytest.raises(ValueError):
+        engine.render_docx_pages(str(invalid), str(dest))
+    with zipfile.ZipFile(invalid, "w") as z:
+        z.writestr("word/document.xml", b"invalid")
+    with pytest.raises(ValueError):
+        engine.render_docx_pages(str(invalid), str(dest))
+    monkeypatch.setenv("QJ_ICH_DOCX_READONLY", "1")
+    with pytest.raises(PermissionError):
+        engine.render_docx_pages(str(src), str(tmp_path.parent))
+    numbers[:] = [1]
+    readonly = engine.render_docx_pages(str(src), str(dest))
+    assert Path(readonly["pages"][0]).parent.parent == src.parent
+    with pytest.raises(PermissionError):
+        engine.fill_activity_docx(template_path=str(src), output_path=str(tmp_path / "out.docx"), data=_sample_data())
+
+
+def test_default_roots_and_realpath(tmp_path, monkeypatch):
+    monkeypatch.delenv("QJ_ICH_ALLOWED_ROOTS")
+    monkeypatch.setenv("RUNE_DIRS_ROOT", str(tmp_path))
+    docs = tmp_path / "Documents"
+    docs.mkdir()
+    assert engine.resolve_safe_path(str(docs)) == docs
+    outside = tmp_path / "private.docx"
+    outside.write_bytes(b"outside")
+    with pytest.raises(PermissionError):
+        engine.resolve_safe_path(str(outside))
+    try:
+        (docs / "escape.docx").symlink_to(outside)
+    except OSError:
+        if os.name != "nt":
+            raise
+        # Simulate a resolved junction on hosts without Windows symlink privileges.
+        realpath = os.path.realpath
+        monkeypatch.setattr(os.path, "realpath", lambda p, **kwargs: str(outside) if Path(p).name == "escape.docx" else realpath(p, **kwargs))
+    with pytest.raises(PermissionError):
+        engine.resolve_safe_path(str(docs / "escape.docx"))
+    assert not engine.inspect_activity_folder(str(docs))["docx_files"]
+    monkeypatch.setenv("QJ_ICH_DEFAULT_TEMPLATE", str(docs / "escape.docx"))
+    with pytest.raises(PermissionError):
+        engine.resolve_safe_path(str(docs / "escape.docx"), allow_default_template=True)
+
+
+@pytest.mark.parametrize("first,second,expected", [
+    ("restart", "continue", "pass"), ("restart", None, "pass"),
+    ("continue", None, "fail"), ("restart", "restart", "fail"),
+])
+def test_vmerge_roles(tmp_path, first, second, expected):
+    tpl = _make_synthetic_template(tmp_path / "tpl.docx")
+    doc = Document(str(tpl))
+    for row, value in ((2, first), (3, second)):
+        cell = engine._physical_cells(doc.tables[0], row)[2]
+        tag = cell._tc.find(qn("w:tcPr")).find(qn("w:vMerge"))
+        if value is not None:
+            tag.set(qn("w:val"), value)
+    doc.save(str(tpl))
+    checks = engine.audit_activity_docx(str(tpl))["checks"]
+    assert next(c["status"] for c in checks if c["id"] == "table_structure") == expected

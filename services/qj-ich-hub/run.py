@@ -32,7 +32,7 @@ def main() -> int:
         _load_dotenv(Path(env_hint))
     settings = HubSettings.from_env()
     app = create_app(settings)
-    uvicorn.run(app, host=settings.host, port=settings.port, log_level="info", access_log=False)
+    uvicorn.run(app, host=settings.host, port=settings.port, log_level="info", access_log=False, proxy_headers=False)
     return 0
 
 

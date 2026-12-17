@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 _SUB_KEY_PREFIX = "sk-" + "llm-"
-_THREAD_LOCK = threading.Lock()
+_THREAD_LOCK = threading.RLock()
 
 
 def _now_local() -> str:
@@ -33,7 +33,7 @@ def _mask_key(raw: str) -> str:
 
 
 @contextmanager
-def _file_lock(lock_path: Path, timeout_s: float = 5.0) -> Iterator[None]:
+def file_lock(lock_path: Path, timeout_s: float = 5.0) -> Iterator[None]:
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with _THREAD_LOCK:
         fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
@@ -80,6 +80,7 @@ class BasaltKeyBridge:
 
     def __init__(self, panel_dir: Path | None) -> None:
         self.panel_dir = panel_dir
+        self._local = threading.local()
         self.keys_path = (panel_dir / "keys.json") if panel_dir is not None else None
         self.lock_path = (panel_dir / ".keys.json.lock") if panel_dir is not None else None
 
@@ -92,15 +93,48 @@ class BasaltKeyBridge:
         if not self.keys_path.is_file():
             return []
         raw = json.loads(self.keys_path.read_text(encoding="utf-8"))
-        items = raw.get("keys", []) if isinstance(raw, dict) else []
-        return [dict(x) for x in items if isinstance(x, dict)]
+        if not isinstance(raw, dict) or not isinstance(raw.get("keys"), list):
+            raise ValueError("Invalid gateway keys document")
+        keys = raw["keys"]
+        if any(not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"] for item in keys):
+            raise ValueError("Invalid gateway key record")
+        if len({item["id"] for item in keys}) != len(keys):
+            raise ValueError("Duplicate gateway key id")
+        return keys
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Hold the gateway lock through the DB commit. Restore the original keys on failure."""
+        if not self.lock_path or getattr(self._local, "active", False):
+            yield
+            return
+        with file_lock(self.lock_path):
+            self._local.active = True
+            self._local.original = None
+            try:
+                yield
+            except Exception:
+                if self._local.original is not None:
+                    self._write_unlocked(self._local.original)
+                raise
+            finally:
+                self._local.active = False
+                self._local.original = None
+
+    def _save(self, keys: list[dict[str, Any]]) -> None:
+        if self._local.original is None:
+            self._local.original = self._read_unlocked()
+        self._write_unlocked(keys)
 
     def _write_unlocked(self, keys: list[dict[str, Any]]) -> None:
         assert self.keys_path is not None
         self.keys_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"version": 1, "updated_at": _now_local(), "keys": keys}
         tmp = self.keys_path.with_name(f".keys.{os.getpid()}.{time.time_ns()}.tmp")
-        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        with os.fdopen(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                       "w", encoding="utf-8", newline="\n") as stream:
+            json.dump(payload, stream, indent=2, ensure_ascii=False)
+            stream.write("\n")
         last_err: OSError | None = None
         for _ in range(12):
             try:
@@ -113,7 +147,7 @@ class BasaltKeyBridge:
         if last_err is not None:
             raise last_err
 
-    def issue_key(self, name: str, *, note: str = "", can_admin: bool = False) -> dict[str, str]:
+    def issue_key(self, name: str, *, note: str = "", can_admin: bool = False, enabled: bool = True) -> dict[str, str]:
         if not self.enabled or self.lock_path is None:
             raise RuntimeError("BasaltKeyBridge is not configured (set QJ_HUB_BASALT_PANEL_DIR)")
         raw_secret = _SUB_KEY_PREFIX + secrets.token_urlsafe(30)
@@ -122,21 +156,21 @@ class BasaltKeyBridge:
             "name": (name.strip() or "hub-user")[:60],
             "mask": _mask_key(raw_secret),
             "hash": _hash_key(raw_secret),
-            "enabled": True,
+            "enabled": enabled,
             "can_admin": bool(can_admin),
             "note": note.strip()[:160],
             "created_at": _now_local(),
         }
-        with _file_lock(self.lock_path):
+        with self.transaction():
             keys = self._read_unlocked()
             keys.insert(0, entry)
-            self._write_unlocked(keys)
+            self._save(keys)
         return {"id": entry["id"], "mask": entry["mask"], "secret": raw_secret}
 
     def set_enabled(self, key_id: str | None, enabled: bool) -> bool:
         if not self.enabled or not key_id or self.lock_path is None:
             return False
-        with _file_lock(self.lock_path):
+        with self.transaction():
             keys = self._read_unlocked()
             changed = False
             for item in keys:
@@ -145,16 +179,16 @@ class BasaltKeyBridge:
                     changed = True
                     break
             if changed:
-                self._write_unlocked(keys)
+                self._save(keys)
             return changed
 
     def delete_key(self, key_id: str | None) -> bool:
         if not self.enabled or not key_id or self.lock_path is None:
             return False
-        with _file_lock(self.lock_path):
+        with self.transaction():
             keys = self._read_unlocked()
             new_keys = [item for item in keys if item.get("id") != key_id]
             if len(new_keys) == len(keys):
                 return False
-            self._write_unlocked(new_keys)
+            self._save(new_keys)
             return True

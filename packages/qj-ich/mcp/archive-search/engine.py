@@ -109,6 +109,7 @@ def search_catalog(
     where_extra = (" AND " + " AND ".join(filters)) if filters else ""
 
     mode_used = "fts_and"
+    fts_available = True
     rows: list[sqlite3.Row] = []
     with closing(_connect_ro(path)) as conn:
         for mode, op in (("fts_and", "AND"), ("fts_or", "OR")):
@@ -125,7 +126,13 @@ def search_catalog(
                 ORDER BY rank_score ASC
                 LIMIT ?
             """
-            rows = conn.execute(sql, [expr, *params_filter, limit]).fetchall()
+            try:
+                rows = conn.execute(sql, [expr, *params_filter, limit]).fetchall()
+            except sqlite3.OperationalError as exc:
+                if not any(msg in str(exc).lower() for msg in ("fts5", "chunks_fts", "bm25", "match")):
+                    raise
+                fts_available = False
+                break
             mode_used = mode
             if rows:
                 break
@@ -158,7 +165,7 @@ def search_catalog(
         }
         for r in rows
     ]
-    return {"query": query.strip(), "match_mode": mode_used, "count": len(hits), "hits": hits}
+    return {"query": query.strip(), "match_mode": mode_used, "fts_available": fts_available, "count": len(hits), "hits": hits}
 
 
 def get_catalog_chunk(

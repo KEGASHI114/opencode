@@ -9,14 +9,21 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
+import importlib
 import importlib.util
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
+import threading
 import urllib.error
 import urllib.request
+from contextlib import closing, contextmanager
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -41,10 +48,10 @@ def opencode_user_config_path() -> Path:
     override = os.environ.get("QJ_ICH_OPENCODE_CONFIG", "").strip()
     if override:
         return Path(override).expanduser()
-    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    if xdg:
-        return Path(xdg).expanduser() / "opencode" / "opencode.json"
-    return Path.home() / ".config" / "opencode" / "opencode.json"
+    directory = os.environ.get("OPENCODE_CONFIG_DIR", "").strip()
+    if directory:
+        return Path(directory).expanduser() / "opencode.json"
+    return config_dir() / "opencode" / "opencode.json"
 
 
 def system_defaults_path() -> Path:
@@ -53,31 +60,33 @@ def system_defaults_path() -> Path:
 
 def _write_private(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    # Use file.open(..., newline="\n") for Python 3.8 compatibility (Path.write_text added newline= in 3.10).
-    if os.name != "nt":
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
+    try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
-    else:
-        with tmp.open("w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
-    os.replace(tmp, path)
-    if os.name != "nt":
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def _write_json(path: Path, value: dict[str, Any]) -> None:
+    _write_private(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
 
 
 def _read_json(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
+    def invalid_number(value):
+        # The stdlib otherwise accepts NaN and Infinity, which OpenCode cannot read as JSON.
+        raise ValueError(value)
+
     try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        return obj if isinstance(obj, dict) else {}
-    except Exception:
+        value = json.loads(path.read_text(encoding="utf-8"), parse_constant=invalid_number)
+    except FileNotFoundError:
         return {}
+    except ValueError:
+        raise ValueError(f"{path} 不是合法的 JSON 对象，请修复后重试，原文件未覆盖") from None
+    if not isinstance(value, dict):
+        raise ValueError(f"{path} 必须是 JSON 对象，原文件未覆盖")
+    return value
 
 
 def _load_session() -> dict[str, Any]:
@@ -85,22 +94,134 @@ def _load_session() -> dict[str, Any]:
 
 
 def _save_session(data: dict[str, Any]) -> None:
-    _write_private(config_dir() / "session.json", json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    _write_json(config_dir() / "session.json", data)
 
 
-def _resolve_hub_url(explicit: str | None = None) -> str:
-    if explicit and explicit.strip():
-        return explicit.strip().rstrip("/")
-    env_url = os.environ.get("QJ_ICH_HUB_URL", "").strip()
-    if env_url:
-        return env_url.rstrip("/")
-    sess = _load_session()
-    if sess.get("hub_url"):
-        return str(sess["hub_url"]).strip().rstrip("/")
+ROLE_RANK = {"readonly": 0, "reviewer": 1, "editor": 2, "admin": 3}
+MANAGED_KEYS = ("model", "default_agent", "providers", "instructions", "skills", "update", "share")
+_THREAD_LOCK = threading.Lock()
+
+
+@contextmanager
+def _session_lock():
+    # A CLI invocation can rotate both credentials and the spool. Keep them in one critical section.
+    with _THREAD_LOCK:
+        config_dir().mkdir(parents=True, exist_ok=True)
+        with (config_dir() / ".session.lock").open("a+b") as lock:
+            lock.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+
+def _serialized(fn):
+    @wraps(fn)
+    def run(*args, **kwargs):
+        with _session_lock():
+            try:
+                result = fn(*args, **kwargs)
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                result = {"ok": False, "error": str(exc)}
+            if fn.__name__ == "cmd_sync" and not result["ok"]:
+                sess = _load_session()
+                if sess:
+                    sess["sync_error"] = result["error"]
+                    _save_session(sess)
+            return result
+    return run
+
+
+def _resolve_hub_url(explicit: str | None = None, *, authenticated: bool = True) -> str:
+    if authenticated:
+        sess = _load_session()
+        if sess:
+            return str(sess.get("hub_url") or "").strip().rstrip("/")
+    return (explicit and explicit.strip() or os.environ.get("QJ_ICH_HUB_URL", "").strip()
+            or str(_read_json(system_defaults_path()).get("hub_url") or "").strip()).rstrip("/")
+
+
+def _queue(sess: dict[str, Any]) -> Path:
+    return aq.default_queue_db(sess.get("hub_url", ""), sess.get("user", {}).get("username", ""))
+
+
+def _roles(role: str | None) -> dict[str, Any]:
     defaults = _read_json(system_defaults_path())
-    if defaults.get("hub_url"):
-        return str(defaults["hub_url"]).strip().rstrip("/")
-    return ""
+    installed = defaults.get("installed_role")
+    if "installed_role" in defaults and (not isinstance(installed, str) or installed not in ROLE_RANK):
+        raise ValueError("defaults.json 的 installed_role 无效")
+    known = installed is not None and role in ROLE_RANK
+    return {
+        "role": role, "installed_role": installed, "installed_role_unknown": installed is None,
+        "role_mismatch": known and ROLE_RANK[installed] > ROLE_RANK[role],
+        "role_capped": known and ROLE_RANK[installed] < ROLE_RANK[role],
+    }
+
+
+def _meta() -> dict[str, Any]:
+    try:
+        return _read_json(config_dir() / "bootstrap_meta.json")
+    except ValueError:
+        return {}  # Derived cache, unlike user config, can be rebuilt.
+
+
+def _digest(path: Path) -> str | None:
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+
+def _has_key() -> bool:
+    path = config_dir() / "api_key.txt"
+    return path.is_file() and bool(path.read_bytes().strip())
+
+
+def _config_cache() -> Path:
+    cache = config_dir() / "opencode.json"
+    if cache.resolve() == opencode_user_config_path().resolve():
+        return config_dir() / "bootstrap_config.json"
+    return cache
+
+
+def _clear_managed(*, switching: bool = False) -> None:
+    root = config_dir()
+    cache = _config_cache()
+    meta = _meta()
+    if switching or meta.get("api_key_managed") or cache.exists() or (root / "bootstrap_meta.json").exists():
+        (root / "api_key.txt").unlink(missing_ok=True)
+    path = opencode_user_config_path()
+    if path.is_file() and (cache.is_file() or meta):
+        try:
+            previous = _read_json(cache)
+        except ValueError:
+            previous = {}
+        try:
+            existing = _read_json(path)
+        except ValueError:
+            # Never destroy JSONC or a damaged user file during logout.
+            existing = {}
+        owned = meta.get("managed_keys") or []
+        remaining = dict(existing)
+        for key in MANAGED_KEYS:
+            if key in owned or (key in previous and previous[key] == existing.get(key)):
+                remaining.pop(key, None)
+        if "mcp" in previous and previous["mcp"] == existing.get("mcp"):
+            remaining.pop("mcp", None)
+        if remaining != existing:
+            if remaining:
+                _write_json(path, remaining)
+            else:
+                path.unlink()
+    cache.unlink(missing_ok=True)
+    for name in ("bootstrap_meta.json", "managed-policy.json", "models-manifest.json"):
+        (root / name).unlink(missing_ok=True)
+
+
+def _forget(sess: dict[str, Any]) -> None:
+    aq.ingest_spool(db_path=_queue(sess))
+    _clear_managed(switching=bool(sess))
+    (config_dir() / "session.json").unlink(missing_ok=True)
 
 
 def _http_json(
@@ -123,13 +244,14 @@ def _http_json(
         data_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with urllib.request.build_opener(aq.SameOriginRedirect()).open(req, timeout=timeout_s) as resp:
             raw = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
             hdrs = {k.lower(): v for k, v in resp.headers.items()}
             return resp.status, hdrs, (json.loads(raw) if raw.strip() else {})
     except urllib.error.HTTPError as exc:
         raw = exc.read(65536).decode("utf-8", errors="replace")
         hdrs = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
+        exc.close()
         try:
             parsed = json.loads(raw) if raw.strip() else {}
         except Exception:
@@ -153,91 +275,101 @@ def _try_refresh(sess: dict[str, Any]) -> str | None:
     hub_url = str(sess.get("hub_url") or "").rstrip("/")
     rt = str(sess.get("refresh_token") or "")
     if not hub_url or not rt:
+        _forget(sess)
         return None
     code, _, data = _http_json("POST", f"{hub_url}/api/v1/auth/refresh", body={"refresh_token": rt})
-    if code == 200 and isinstance(data, dict) and data.get("access_token"):
-        sess["access_token"] = data["access_token"]
-        if data.get("refresh_token"):
-            sess["refresh_token"] = data["refresh_token"]
-        sess["must_change_password"] = bool(data.get("must_change_password", False))
-        if isinstance(data.get("user"), dict):
-            sess["user"] = data["user"]
-        _save_session(sess)
-        return str(sess["access_token"])
-    return None
+    if code in (400, 401, 403, 422):
+        _forget(sess)
+    if code != 200 or not isinstance(data, dict) or not data.get("access_token"):
+        return None
+    _update_tokens(sess, data)
+    return sess["access_token"]
 
 
-def cmd_status() -> dict[str, Any]:
+def _update_tokens(sess: dict[str, Any], data: dict[str, Any]) -> None:
+    if not data.get("access_token") or not data.get("refresh_token"):
+        raise ValueError("中心返回的会话凭证不完整")
+    if data.get("user"):
+        if (data["user"]["username"] != sess["user"]["username"]
+                or data["user"].get("id") != sess["user"].get("id")):
+            raise ValueError("中心返回的会话身份不一致")
+        sess["user"] = data["user"]
+    sess.update(access_token=data["access_token"], refresh_token=data["refresh_token"],
+                must_change_password=bool(data.get("must_change_password", False)))
+    _save_session(sess)
+
+
+def _request(sess, method, endpoint, allow_insecure_http, **kwargs):
+    url = aq.check_url(sess["hub_url"], allow_insecure_http) + "/api/v1/" + endpoint
+    result = _http_json(method, url, token=sess["access_token"], **kwargs)
+    if result[0] == 401:
+        token = _try_refresh(sess)
+        if token:
+            result = _http_json(method, url, token=token, **kwargs)
+            if result[0] == 401:
+                _forget(sess)
+    return result
+
+
+@_serialized
+def cmd_status(*, allow_insecure_http: bool = False) -> dict[str, Any]:
     sess = _load_session()
-    meta = _read_json(config_dir() / "bootstrap_meta.json")
-    user = sess.get("user") if isinstance(sess.get("user"), dict) else None
-    q = aq.queue_status()
+    meta = _meta()
+    user = sess.get("user")
+    q = aq.queue_status(_queue(sess))
+    if user:
+        user["must_change_password"] = bool(sess.get("must_change_password"))
+    role = user.get("role") if user else None
+    flags = _roles(role)
+    has_key = _has_key()
+    if meta.get("api_key_managed"):
+        has_key = has_key and _digest(config_dir() / "api_key.txt") == meta.get("api_key_sha256")
     return {
-        "ok": True,
-        "logged_in": bool(sess.get("access_token") and user),
+        "ok": True, "logged_in": bool(sess.get("access_token") and user),
         "hub_url": _resolve_hub_url(),
-        "user": (
-            {
-                "username": user.get("username"),
-                "display_name": user.get("display_name"),
-                "role": user.get("role"),
-                "must_change_password": bool(sess.get("must_change_password", False)),
-            }
-            if user
-            else None
-        ),
-        "manifest_version": meta.get("manifest_version"),
-        "policy_version": meta.get("policy_version"),
-        "synced_at": meta.get("synced_at"),
-        "has_api_key": (config_dir() / "api_key.txt").is_file(),
-        "audit_pending": q["pending"],
+        "user": {k: user.get(k) for k in ("username", "display_name", "role", "must_change_password")} if user else None,
+        **flags,
+        **{k: meta.get(k) for k in ("manifest_version", "policy_version", "synced_at")},
+        "has_api_key": has_key, "must_change_password": bool(sess.get("must_change_password")),
+        "sync_error": sess.get("sync_error"), "audit_pending": q["pending"], "audit_dead_letters": q["dead_letters"],
     }
 
 
-def cmd_login(hub_url: str, username: str, password: str) -> dict[str, Any]:
-    url = _resolve_hub_url(hub_url)
+@_serialized
+def cmd_login(hub_url: str, username: str, password: str, *, allow_insecure_http: bool = False) -> dict[str, Any]:
+    url = _resolve_hub_url(hub_url, authenticated=False)
     if not url:
         return {"ok": False, "error": "未配置中心地址（hub_url）"}
+    aq.check_url(url, allow_insecure_http)
     code, _, data = _http_json("POST", f"{url}/api/v1/auth/login", body={"username": username.strip(), "password": password})
     if code != 200 or not isinstance(data, dict):
         return {"ok": False, "error": _error_msg(data, code), "status": code}
-    sess = {
-        "hub_url": url,
-        "access_token": data["access_token"],
-        "refresh_token": data.get("refresh_token", ""),
-        "must_change_password": bool(data.get("must_change_password", False)),
-        "user": data.get("user", {}),
-    }
-    _save_session(sess)
-    return {
-        "ok": True,
-        "hub_url": url,
-        "must_change_password": sess["must_change_password"],
-        "user": sess["user"],
-    }
+    user = data.get("user") or {}
+    if (not user.get("username") or user.get("role") not in ROLE_RANK
+            or not data.get("access_token") or not data.get("refresh_token")):
+        raise ValueError("中心未返回有效账号或角色")
+    previous = _load_session()
+    sess = {"hub_url": url, "user": user}
+    if (_queue(sess) != _queue(previous) or previous.get("user", {}).get("id") != user.get("id")
+            or _roles(user["role"])["role_mismatch"]
+            or previous.get("user", {}).get("role") != user["role"] or data.get("must_change_password")):
+        aq.ingest_spool(db_path=_queue(previous))
+        _clear_managed(switching=True)
+    _update_tokens(sess, data)
+    return {"ok": True, "hub_url": url, "must_change_password": sess["must_change_password"], "user": user}
 
 
-def cmd_change_password(current_password: str, new_password: str) -> dict[str, Any]:
+@_serialized
+def cmd_change_password(current_password: str, new_password: str, *, allow_insecure_http: bool = False) -> dict[str, Any]:
     sess = _load_session()
-    url = _resolve_hub_url()
-    tok = str(sess.get("access_token") or "")
-    if not url or not tok:
+    if not sess.get("access_token"):
         return {"ok": False, "error": "请先登录中心账号"}
-    code, _, data = _http_json(
-        "POST",
-        f"{url}/api/v1/auth/change-password",
-        token=tok,
-        body={"current_password": current_password, "new_password": new_password},
-    )
+    code, _, data = _request(sess, "POST", "auth/change-password", allow_insecure_http,
+                            body={"current_password": current_password, "new_password": new_password})
     if code != 200 or not isinstance(data, dict):
         return {"ok": False, "error": _error_msg(data, code), "status": code}
-    sess["access_token"] = data["access_token"]
-    sess["refresh_token"] = data.get("refresh_token", sess.get("refresh_token", ""))
-    sess["must_change_password"] = False
-    if isinstance(data.get("user"), dict):
-        sess["user"] = data["user"]
-    _save_session(sess)
-    return {"ok": True, "user": sess["user"]}
+    _update_tokens(sess, data)
+    return {"ok": True, "user": sess["user"], "must_change_password": False}
 
 
 def _reload_opencode() -> bool:
@@ -251,133 +383,217 @@ def _reload_opencode() -> bool:
         return False
 
 
-def cmd_sync(*, force: bool = False, skip_reload: bool = False) -> dict[str, Any]:
+def _bind_key(value: Any, actual: str) -> Any:
+    if isinstance(value, dict):
+        return {k: _bind_key(v, actual) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_bind_key(v, actual) for v in value]
+    if value == "{file:~/.config/qj-ich/api_key.txt}":
+        return "{file:" + actual + "}"
+    return value
+
+
+@_serialized
+def cmd_sync(*, force: bool = False, skip_reload: bool = False, allow_insecure_http: bool = False) -> dict[str, Any]:
     sess = _load_session()
-    url = _resolve_hub_url()
-    tok = str(sess.get("access_token") or "")
-    if not url or not tok:
+    if not sess.get("access_token"):
         return {"ok": False, "error": "请先登录中心账号"}
-
-    meta_path = config_dir() / "bootstrap_meta.json"
-    meta = _read_json(meta_path)
-    extra = {"If-None-Match": str(meta["etag"])} if (meta.get("etag") and not force) else {}
-
-    code, hdrs, data = _http_json("GET", f"{url}/api/v1/bootstrap", token=tok, extra_headers=extra)
-    if code == 401:
-        new_tok = _try_refresh(sess)
-        if new_tok:
-            tok = new_tok
-            code, hdrs, data = _http_json("GET", f"{url}/api/v1/bootstrap", token=tok, extra_headers=extra)
-
-    if code == 304:
-        return {
-            "ok": True,
-            "changed": False,
-            "manifest_version": meta.get("manifest_version"),
-            "policy_version": meta.get("policy_version"),
-            "role": meta.get("role"),
-        }
+    if sess.get("must_change_password"):
+        return {"ok": False, "error": "首次登录必须先修改密码", "must_change_password": True, "status": 403}
+    root = config_dir()
+    key_path = root / "api_key.txt"
+    cache = _config_cache()
+    path = opencode_user_config_path()
+    meta = _meta()
+    try:
+        flags = _roles(sess["user"]["role"])
+    except ValueError:
+        _clear_managed()
+        raise
+    if flags["role_mismatch"]:
+        # Reinstallation can raise the machine ceiling while the Hub is offline.
+        _clear_managed()
+    owner = {"username": sess["user"]["username"], "hub_url": sess["hub_url"]}
+    intact = (
+        not force and meta.get("etag") and not flags["role_mismatch"]
+        and all(meta.get(k) == v for k, v in {**owner, **flags}.items())
+        and meta.get("opencode_config_sha256") and meta["opencode_config_sha256"] == _digest(path)
+        and meta.get("cache_sha256") and meta["cache_sha256"] == _digest(cache)
+        and meta.get("api_key_managed") and _has_key() and meta.get("api_key_sha256") == _digest(key_path)
+    )
+    code, headers, data = _request(sess, "GET", "bootstrap", allow_insecure_http,
+                                   extra_headers={"If-None-Match": meta["etag"]} if intact else {})
+    if code == 304 and intact:
+        sess.pop("sync_error", None)
+        _save_session(sess)
+        return {"ok": True, "changed": False, "has_api_key": True, **flags,
+                "manifest_version": meta.get("manifest_version"), "policy_version": meta.get("policy_version")}
     if code != 200 or not isinstance(data, dict):
         return {"ok": False, "error": _error_msg(data, code), "status": code}
 
-    cdir = config_dir()
-    key_updated = False
-    if data.get("bound_api_key"):
-        _write_private(cdir / "api_key.txt", str(data["bound_api_key"]).strip())
-        key_updated = True
-    if isinstance(data.get("models_manifest"), dict):
-        _write_private(cdir / "models-manifest.json", json.dumps(data["models_manifest"], ensure_ascii=False, indent=2) + "\n")
-    if isinstance(data.get("managed_policy"), dict):
-        _write_private(cdir / "managed-policy.json", json.dumps(data["managed_policy"], ensure_ascii=False, indent=2) + "\n")
-    if isinstance(data.get("opencode_config"), dict):
-        compiled = dict(data["opencode_config"])
-        _write_private(cdir / "opencode.json", json.dumps(compiled, ensure_ascii=False, indent=2) + "\n")
-        # Write user-level config without overwriting unrelated user keys; strip policies so
-        # system-managed /etc/qj-ich/opencode.json remains authoritative for non-root users.
-        user_oc_path = opencode_user_config_path()
-        user_oc = _read_json(user_oc_path)
-        for k in ("model", "default_agent", "providers", "mcp", "instructions", "skills", "update", "share"):
-            if k in compiled:
-                user_oc[k] = compiled[k]
-        _write_private(user_oc_path, json.dumps(user_oc, ensure_ascii=False, indent=2) + "\n")
+    role = data.get("role")
+    remote = data.get("user") or sess["user"]
+    if (not isinstance(role, str) or role not in ROLE_RANK or remote.get("username") != owner["username"]
+            or remote.get("id") != sess["user"].get("id")):
+        _clear_managed()
+        raise ValueError("中心返回的账号或角色无效")
+    sess["user"]["role"] = role
+    flags = _roles(role)
+    sess.pop("sync_error", None)
+    _save_session(sess)
+    if flags["role_mismatch"]:
+        _clear_managed()
+        return {"ok": False, **flags, "has_api_key": False,
+                "error": f"本机安装角色({flags['installed_role']})权限高于当前账号角色({role})，请联系管理员以 --role {role} 重装离线包后再同步"}
 
-    new_meta = {
-        "etag": hdrs.get("etag") or data.get("etag"),
-        "role": data.get("role"),
-        "manifest_version": data.get("manifest_version"),
-        "policy_version": data.get("policy_version"),
-        "synced_at": data.get("synced_at"),
-    }
-    _write_private(meta_path, json.dumps(new_meta, ensure_ascii=False, indent=2) + "\n")
-    reloaded = False if skip_reload else _reload_opencode()
-    return {
-        "ok": True,
-        "changed": True,
-        "key_updated": key_updated,
-        "reloaded": reloaded,
-        "role": new_meta["role"],
-        "manifest_version": new_meta["manifest_version"],
-        "policy_version": new_meta["policy_version"],
-    }
+    versions = {k: data.get(k) for k in ("manifest_version", "policy_version")}
+    key = (data.get("bound_api_key") or "").strip()
+    if not key:
+        _clear_managed()
+        _read_json(path)
+        return {"ok": True, "changed": True, **flags, **versions, "has_api_key": False, "key_updated": False,
+                "reloaded": False if skip_reload else _reload_opencode()}
 
-
-def cmd_flush_audit() -> dict[str, Any]:
-    sess = _load_session()
-    url = _resolve_hub_url()
-    tok = str(sess.get("access_token") or "")
-    if not url or not tok or sess.get("must_change_password"):
-        ing, drp = aq.ingest_spool()
-        return {"ok": True, "skipped": True, "ingested_from_spool": ing, "dropped_invalid": drp, "pending": aq.queue_status()["pending"]}
-    return aq.flush_queue(url, tok, refresh_fn=lambda: _try_refresh(sess))
-
-
-def cmd_test(hub_url: str | None = None) -> dict[str, Any]:
-    checks: list[dict[str, Any]] = []
-    url = _resolve_hub_url(hub_url)
-    if url:
+    existing = _read_json(path)
+    compiled = data.get("opencode_config")
+    if (not isinstance(compiled, dict) or not isinstance(compiled.get("providers"), dict)
+            or not compiled.get("model") or not compiled.get("default_agent")):
+        raise ValueError("中心未返回完整的模型配置")
+    managed = {k: compiled[k] for k in MANAGED_KEYS if k in compiled}
+    if root.absolute() != Path.home() / ".config/qj-ich":
+        managed["providers"] = _bind_key(managed["providers"], key_path.absolute().as_posix())
+    system = Path(os.environ.get("OPENCODE_SYSTEM_CONFIG_DIR") or system_defaults_path().parent) / "opencode.json"
+    if system.is_file() and "providers" not in _read_json(system):
+        managed = {k: managed[k] for k in ("providers", "model", "default_agent")}
+    for k in meta.get("managed_keys") or []:
+        if k in MANAGED_KEYS:
+            existing.pop(k, None)
+    # A previous full bootstrap also copied MCP. Only remove a matching legacy copy.
+    if cache.is_file() and existing.get("mcp") and not meta.get("managed_keys"):
         try:
-            code, _, data = _http_json("GET", f"{url}/health", timeout_s=10)
-            checks.append({"name": "中心 Hub (/health)", "ok": code == 200 and data.get("status") == "ok", "detail": f"HTTP {code}"})
-        except Exception as exc:
-            checks.append({"name": "中心 Hub (/health)", "ok": False, "detail": type(exc).__name__})
-    else:
-        checks.append({"name": "中心 Hub (/health)", "ok": False, "detail": "未配置 hub_url"})
-
-    defaults = _read_json(system_defaults_path())
-    llm_base = str(defaults.get("llm_base_url") or "").rstrip("/")
-    if llm_base.endswith("/v1"):
-        llm_health = llm_base[:-3] + "/health"
-        try:
-            code, _, _ = _http_json("GET", llm_health, timeout_s=10)
-            checks.append({"name": "模型服务 (/llm/health)", "ok": code == 200, "detail": f"HTTP {code}"})
-        except Exception as exc:
-            checks.append({"name": "模型服务 (/llm/health)", "ok": False, "detail": type(exc).__name__})
-
-    cat_db = Path(os.environ.get("QJ_ICH_CATALOG_DB", "/opt/qj-ich/data/catalog.db"))
-    checks.append({"name": "本地名录库 (catalog.db)", "ok": cat_db.is_file(), "detail": "已就绪" if cat_db.is_file() else "未找到"})
-
-    has_docx = importlib.util.find_spec("docx") is not None and importlib.util.find_spec("PIL") is not None
-    checks.append({"name": "Word 依赖 (docx/Pillow)", "ok": has_docx, "detail": "已安装" if has_docx else "缺少 python3-docx/python3-pil"})
-
-    has_lo = bool(shutil.which("soffice") or shutil.which("libreoffice"))
-    checks.append({"name": "LibreOffice 渲染", "ok": has_lo, "detail": "已安装" if has_lo else "可选，未安装"})
-
-    return {"ok": all(c["ok"] for c in checks[:2]), "checks": checks}
-
-
-def cmd_logout() -> dict[str, Any]:
-    sess = _load_session()
-    url = _resolve_hub_url()
-    tok = str(sess.get("access_token") or "")
-    rt = sess.get("refresh_token")
-    if url and tok:
-        try:
-            _http_json("POST", f"{url}/api/v1/auth/logout", token=tok, body={"refresh_token": rt}, timeout_s=8)
-        except Exception:
+            if existing["mcp"] == _read_json(cache).get("mcp"):
+                existing.pop("mcp")
+        except ValueError:
             pass
-    for name in ("session.json", "api_key.txt", "bootstrap_meta.json"):
-        (config_dir() / name).unlink(missing_ok=True)
-    return {"ok": True}
+    existing.update(managed)
+    (root / "bootstrap_meta.json").unlink(missing_ok=True)
+    try:
+        key_path.unlink(missing_ok=True)
+        _write_json(cache, managed)
+        _write_json(path, existing)
+        for field, name in (("models_manifest", "models-manifest.json"), ("managed_policy", "managed-policy.json")):
+            if isinstance(data.get(field), dict):
+                _write_json(root / name, data[field])
+        _write_private(key_path, key)
+        _write_json(root / "bootstrap_meta.json", {
+            **owner, **flags, **versions, "synced_at": data.get("synced_at"),
+            "etag": headers.get("etag") or data.get("etag"), "managed_keys": list(managed),
+            "api_key_managed": True, "api_key_sha256": _digest(key_path),
+            "opencode_config_sha256": _digest(path), "cache_sha256": _digest(cache),
+        })
+    except OSError:
+        key_path.unlink(missing_ok=True)
+        raise
+    return {"ok": True, "changed": True, **flags, **versions, "has_api_key": True, "key_updated": True,
+            "reloaded": False if skip_reload else _reload_opencode()}
+
+
+@_serialized
+def cmd_flush_audit(*, allow_insecure_http: bool = False) -> dict[str, Any]:
+    sess = _load_session()
+    db = _queue(sess)
+    if not sess.get("access_token") or sess.get("must_change_password") or db == aq.default_queue_db():
+        ing, bad = aq.ingest_spool(db_path=db)
+        state = aq.queue_status(db)
+        return {"ok": True, "skipped": True, "ingested_from_spool": ing, "dropped_invalid": bad,
+                "pending": state["pending"], "dead_letters": state["dead_letters"]}
+    result = aq.flush_queue(sess["hub_url"], sess["access_token"], db_path=db,
+                            allow_insecure_http=allow_insecure_http, refresh_fn=lambda: _try_refresh(sess))
+    if not result["ok"]:
+        result["error"] = result["errors"][0]
+    return result
+
+
+def cmd_test(hub_url: str | None = None, *, allow_insecure_http: bool = False) -> dict[str, Any]:
+    checks = []
+    defaults = _read_json(system_defaults_path())
+    package = _HERE.parent
+    catalog = Path(os.environ.get("QJ_ICH_CATALOG_DB") or defaults.get("catalog_db") or "/opt/qj-ich/data/catalog.db")
+    template = Path(os.environ.get("QJ_ICH_DEFAULT_TEMPLATE") or defaults.get("default_template")
+                    or "/opt/qj-ich/templates/activity/default-template.docx")
+
+    def check(key, name, probe, *, required=True):
+        try:
+            ok = bool(probe())
+            detail = "已就绪" if ok else "缺失或不可用"
+        except Exception as exc:
+            ok, detail = False, str(exc)
+        checks.append({"id": key, "name": name, "ok": ok, "required": required, "detail": detail})
+
+    def health(url, model=False):
+        if not url or (model and not url.endswith("/v1")):
+            raise ValueError("llm_base_url 未配置或未以 /v1 结尾" if model else "未配置 hub_url")
+        aq.check_url(url, allow_insecure_http)
+        code, _, data = _http_json("GET", (url[:-3] if model else url) + "/health", timeout_s=10)
+        return code == 200 and (model or data.get("status") == "ok")
+
+    def database():
+        with closing(sqlite3.connect(catalog.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.execute("SELECT key,value FROM meta LIMIT 1")
+            conn.execute("SELECT c.id,c.chunk_index,c.content,c.heading,c.locator,d.title,d.source_file,d.batch,d.category "
+                         "FROM chunks c JOIN documents d ON d.id=c.doc_id LIMIT 1")
+        return True
+
+    def fts():
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute("CREATE VIRTUAL TABLE probe USING fts5(text)")
+        with closing(sqlite3.connect(catalog.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.execute("SELECT rowid FROM chunks_fts LIMIT 1")
+        return True
+
+    def tokenizer():
+        spec = importlib.util.spec_from_file_location("knowledge.tokenizer", package / "knowledge/tokenizer.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.tokenize_for_index("名录")
+
+    def handshake(server):
+        probe = b'{"jsonrpc":"2.0","id":1,"method":"initialize"}\n'
+        proc = subprocess.run([sys.executable, str(package / "mcp" / server / "server.py")],
+                              input=probe, capture_output=True, timeout=12, check=True)
+        response = json.loads(proc.stdout)
+        return response.get("id") == 1 and response.get("result", {}).get("serverInfo")
+
+    check("hub", "中心 Hub", lambda: health(_resolve_hub_url(hub_url, authenticated=False)))
+    check("llm", "模型服务", lambda: health(str(defaults.get("llm_base_url") or "").strip().rstrip("/"), True))
+    check("api_key", "模型密钥文件", lambda: cmd_status().get("has_api_key"))
+    check("catalog", "名录库结构", database)
+    check("tokenizer", "名录分词", tokenizer)
+    check("fts5", "名录全文检索（缺失时降级 LIKE）", fts, required=False)
+    check("docx", "Word 依赖", lambda: importlib.import_module("docx").Document)
+    check("PIL", "图片依赖", lambda: importlib.import_module("PIL.Image").open)
+    check("default_template", "Word 模板", template.is_file)
+    check("libreoffice", "LibreOffice 渲染", lambda: shutil.which("soffice") or shutil.which("libreoffice"), required=False)
+    check("pdftoppm", "Poppler 渲染", lambda: shutil.which("pdftoppm"), required=False)
+    for server in ("docx-tools", "archive-search", "web-search"):
+        check(server, "MCP " + server, lambda: handshake(server))
+    failed = [item["name"] for item in checks if item["required"] and not item["ok"]]
+    return {"ok": not failed, "checks": checks, **({"error": "检查未通过：" + "、".join(failed)} if failed else {})}
+
+
+@_serialized
+def cmd_logout(*, allow_insecure_http: bool = False) -> dict[str, Any]:
+    sess = _load_session()
+    remote = False
+    try:
+        if sess.get("access_token"):
+            code, _, _ = _request(sess, "POST", "auth/logout", allow_insecure_http,
+                                  body={"refresh_token": sess.get("refresh_token")}, timeout_s=8)
+            remote = code == 200
+    except (OSError, ValueError):
+        pass
+    _forget(sess)
+    return {"ok": True, "remote_revoked": remote}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -397,22 +613,26 @@ def main(argv: list[str] | None = None) -> int:
     p_test.add_argument("--hub-url", default="")
     sub.add_parser("flush-audit")
     sub.add_parser("logout")
+    parser.add_argument("--allow-insecure-http", action="store_true")
+    for command in sub.choices.values():
+        command.add_argument("--allow-insecure-http", action="store_true", default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    options = {"allow_insecure_http": args.allow_insecure_http}
 
     try:
         if args.cmd == "status":
-            res = cmd_status()
+            res = cmd_status(**options)
         elif args.cmd == "login":
             if args.json_stdin:
                 payload = json.loads(sys.stdin.read() or "{}")
-                hub_url = str(payload.get("hub_url") or args.hub_url)
+                hub_url = str(args.hub_url or payload.get("hub_url") or "")
                 username = str(payload.get("username") or args.username)
                 password = str(payload.get("password") or "")
             else:
-                hub_url = args.hub_url or _resolve_hub_url() or input("Hub URL: ").strip()
+                hub_url = args.hub_url or _resolve_hub_url(authenticated=False) or input("Hub URL: ").strip()
                 username = args.username or input("Username: ").strip()
                 password = getpass.getpass("Password: ")
-            res = cmd_login(hub_url, username, password)
+            res = cmd_login(hub_url, username, password, **options)
         elif args.cmd == "change-password":
             if args.json_stdin:
                 payload = json.loads(sys.stdin.read() or "{}")
@@ -421,15 +641,15 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 cur_pw = getpass.getpass("Current password: ")
                 new_pw = getpass.getpass("New password: ")
-            res = cmd_change_password(cur_pw, new_pw)
+            res = cmd_change_password(cur_pw, new_pw, **options)
         elif args.cmd == "sync":
-            res = cmd_sync(force=args.force, skip_reload=args.skip_reload)
+            res = cmd_sync(force=args.force, skip_reload=args.skip_reload, **options)
         elif args.cmd == "test":
-            res = cmd_test(args.hub_url)
+            res = cmd_test(args.hub_url, **options)
         elif args.cmd == "flush-audit":
-            res = cmd_flush_audit()
+            res = cmd_flush_audit(**options)
         elif args.cmd == "logout":
-            res = cmd_logout()
+            res = cmd_logout(**options)
         else:
             res = {"ok": False, "error": "unknown command"}
     except Exception as exc:

@@ -57,7 +57,7 @@ def test_compile_default_manifest_editor():
     assert prov_rules[0] == {"action": "provider.use", "resource": "*", "effect": "deny"}
     assert {"action": "provider.use", "resource": "basalt", "effect": "allow"} in prov_rules[1:]
     assert {"action": "provider.use", "resource": "ich", "effect": "allow"} in prov_rules[1:]
-    assert compiled["agents"] == {"build": {"hidden": True}}
+    assert compiled["agents"] == {"build": {"hidden": True}, "plan": {"hidden": True}}
 
 
 def test_compile_cross_provider_profiles_and_vision_guard():
@@ -69,26 +69,19 @@ def test_compile_cross_provider_profiles_and_vision_guard():
         "settings": {"baseURL": "https://cloud.example.invalid/v1", "apiKey": "{env:CLOUD_KEY}"},
         "models": {"big-writer": {"name": "Big Writer", "limit": {"context": 65536, "output": 8192}}},
     }
-    m["profiles"]["writer"] = "cloud/big-writer"
+    m["profiles"]["fast"] = "cloud/big-writer"
     compiled = cm.compile_opencode_config(m, role_policy=_role_policy("editor"))
-    assert compiled["providers"]["ich"]["models"]["writer"]["modelID"] == "big-writer"
-    assert compiled["providers"]["ich"]["models"]["writer"]["settings"]["baseURL"] == "https://cloud.example.invalid/v1"
-    assert compiled["providers"]["ich"]["models"]["vision"]["modelID"] == "qwen4-35b-a3b"
-
-    # Routing vision to public provider is blocked by default
-    bad = copy.deepcopy(m)
-    bad["profiles"]["vision"] = "cloud/big-writer"
-    with pytest.raises(cm.ManifestError, match="privacy_tier"):
-        cm.compile_opencode_config(bad)
-
-    # Explicit override allowed
-    ok = cm.compile_opencode_config(bad, allow_public_vision=True)
-    assert ok["providers"]["ich"]["models"]["vision"]["modelID"] == "big-writer"
+    assert compiled["providers"]["ich"]["models"]["fast"]["modelID"] == "big-writer"
+    for profile in ("default", "writer", "vision"):
+        bad = copy.deepcopy(m)
+        bad["profiles"][profile] = "cloud/big-writer"
+        with pytest.raises(cm.ManifestError, match="privacy_tier"):
+            cm.compile_opencode_config(bad, allow_public_vision=True)
 
 
-def test_admin_policy_keeps_dev_agents_and_allows_custom():
+def test_admin_policy_hides_dev_agents_and_allows_custom():
     compiled = cm.compile_opencode_config(_default_manifest(), role_policy=_role_policy("admin"))
-    assert "agents" not in compiled
+    assert compiled["agents"] == {"build": {"hidden": True}, "plan": {"hidden": True}}
     assert not any(p["action"] == "provider.use" for p in compiled["policies"])
 
 
@@ -162,3 +155,48 @@ def test_readonly_policy_timeout_and_mcp_cli(tmp_path: Path):
     assert servers["qj-ich-archive"]["environment"]["QJ_ICH_CATALOG_DB"] == "/opt/qj-ich/data/catalog.db"
     assert servers["qj-ich-search"]["environment"]["QJ_ICH_SEARCH_PROVIDER"] == "searxng"
     assert servers["qj-ich-search"]["environment"]["QJ_ICH_SEARXNG_URL"] == "http://127.0.0.1:8888"
+
+
+@pytest.mark.parametrize("role", cm.DEFAULT_AGENT_BY_ROLE)
+def test_compiler_modes_and_cli(role, tmp_path):
+    options = dict(role_policy=_role_policy(role), instructions=["instructions"], skills=["skills"],
+                   mcp_servers=cm.build_mcp_servers(docx_server="server.py", allowed_roots="/docs"))
+    system = cm.compile_opencode_config(_default_manifest(), mode="system", **options)
+    user = cm.compile_opencode_config(_default_manifest(), mode="user", **options)
+    assert set(system) == {"update", "share", "instructions", "skills", "mcp", "policies", "agents"}
+    assert set(user) == {"providers", "model", "default_agent"}
+    assert {**system, **user} == cm.compile_opencode_config(_default_manifest(), **options)
+    assert system["agents"] == {"build": {"hidden": True}, "plan": {"hidden": True}}
+    env = system["mcp"]["servers"]["qj-ich-docx"]["environment"]
+    assert env["QJ_ICH_ALLOWED_ROOTS"] == "/docs"
+    assert (env.get("QJ_ICH_DOCX_READONLY") == "1") == (role in ("reviewer", "readonly"))
+    if role != "admin":
+        for action, resource in (("plugin.use", "*"), ("tool.use", "websearch:*"), ("tool.use", "webfetch:*")):
+            assert {"action": action, "resource": resource, "effect": "deny"} in system["policies"]
+    out = tmp_path / "result.json"
+    args = ["--manifest", str(PKG_DIR / "defaults/models-manifest.default.json"), "--output", str(out)]
+    for extra in (["--role", role], ["--policy", str(PKG_DIR / f"defaults/policies.{role}.json")]):
+        assert cm.main(args + extra + ["--mode", "user"]) == 0
+        assert json.loads(out.read_text(encoding="utf8")) == user
+        assert user["default_agent"] == cm.default_agent_for_role(role)
+
+
+def test_manifest_boundaries():
+    for invalid in (None, [], {"settings": None}, {"settings": {"headers": []}}, {"headers": []}, {"headers": {"X": []}},
+                    {"settings": {"baseURL": "https://untrusted.invalid/v1"}},
+                    {"settings": {"cache": {"ttl": "forever"}}}, {"settings": {"compaction": []}},
+                    {"settings": {"tls": {}}}, {"releaseDate": "bad"}, {"realtime": {"protocol": 1}},
+                    {"cost": {"input": 0}}, {"cost": [{"input": 1, "output": 2, "tier": None}]},
+                    {"cost": {"input": 0, "output": float("nan")}},
+                    {"capabilities": {"reasoning": {"supported": True, "budget": {"min": "bad"}}}},
+                    {"capabilities": {"freeform": ["invalid"]}},
+                    {"headers": {"X-Api-Key": "literal"}}, {"settings": {"apiKey": "literal"}},
+                    {"variants": [{"id": "a", "headers": {"Authorization": "literal"}}]}):
+        manifest = _default_manifest()
+        manifest["providers"]["basalt"]["models"]["qwen4-35b-a3b"] = invalid
+        with pytest.raises(cm.ManifestError):
+            cm.validate_manifest(manifest)
+    policy = _role_policy("editor")
+    policy["policies"][0]["effect"] = "ask"
+    with pytest.raises(cm.ManifestError):
+        cm.compile_opencode_config(_default_manifest(), role_policy=policy)

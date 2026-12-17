@@ -2,8 +2,8 @@
 """Offline metadata-only audit queue & batch HTTPS uploader for qj-ich clients (stdlib only).
 
 Reads strictly whitelisted metadata fields from `~/.local/share/qj-ich/audit_spool.jsonl`
-(written by the opt-in core audit plugin) or CLI `--enqueue-json`, stores them in a local
-SQLite WAL queue (`~/.local/share/qj-ich/audit_queue.db`), and flushes them in batches of
+(written by the opt-in core audit plugin) or CLI `enqueue --json`, stores them in a local
+SQLite WAL queue (`~/.local/share/qj-ich/audit_queue_<identity>.db`), and flushes them in batches of
 up to 200 to `POST <hub_url>/api/v1/audit/batch`.
 """
 
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -23,6 +24,7 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 ALLOWED_KEYS = frozenset(
     {
@@ -41,6 +43,7 @@ ALLOWED_KEYS = frozenset(
         "error_code",
     }
 )
+FIELD_LIMITS = {"ts": 48, "event_type": 64, "agent": 64, "status": 32, "error_code": 64}
 INT_KEYS = frozenset({"duration_ms", "input_tokens", "output_tokens"})
 _SENSITIVE_RE = re.compile(
     r"(?<!\d)1[3-9]\d{9}(?!\d)"
@@ -61,8 +64,32 @@ def default_data_dir() -> Path:
     return Path.home() / ".local" / "share" / "qj-ich"
 
 
-def default_queue_db() -> Path:
-    return Path(os.environ.get("QJ_ICH_AUDIT_DB") or (default_data_dir() / "audit_queue.db")).expanduser()
+def default_queue_db(hub_url: str = "", username: str = "") -> Path:
+    base = Path(os.environ.get("QJ_ICH_AUDIT_DB") or (default_data_dir() / "audit_queue.db")).expanduser()
+    owner = "unattributed"
+    if hub_url and username:
+        identity = hub_url.rstrip("/") + "\n" + username.strip().lower()
+        owner = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+    return base.with_name(f"{base.stem}_{owner}{base.suffix}")
+
+
+class SameOriginRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = urlsplit(req.full_url), urlsplit(newurl)
+        if (old.scheme, old.netloc.lower()) != (new.scheme, new.netloc.lower()):
+            raise urllib.error.HTTPError(req.full_url, code, "Cross-origin redirect blocked", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def check_url(url: str, insecure: bool = False) -> str:
+    parsed = urlsplit(url)
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None
+            or parsed.query or parsed.fragment or parsed.port == 0 or re.search(r"[\\\s]", url)):
+        raise ValueError("中心地址无效")
+    if (parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1", "::1")
+            and not insecure and os.environ.get("QJ_ICH_ALLOW_INSECURE_HTTP") != "1"):
+        raise ValueError("非回环地址必须使用 HTTPS")
+    return url
 
 
 def default_spool_path() -> Path:
@@ -90,13 +117,13 @@ def sanitize_event(raw: dict[str, Any]) -> dict[str, Any] | None:
             except (TypeError, ValueError):
                 continue
         else:
-            s = str(v).replace("\r", " ").replace("\n", " ").strip()[:128]
+            s = str(v).replace("\r", " ").replace("\n", " ").strip()
             if not s:
                 continue
             if _SENSITIVE_RE.search(s):
                 cleaned[k] = "[redacted]"
             else:
-                cleaned[k] = s
+                cleaned[k] = s[:FIELD_LIMITS.get(k, 128)]
     if not cleaned.get("event_type") or not cleaned.get("status"):
         return None
     ts = cleaned.get("ts", "")
@@ -124,6 +151,9 @@ def _connect(db_path: Path) -> sqlite3.Connection:
         )
         """
     )
+    conn.execute("""CREATE TABLE IF NOT EXISTS dead_letters (
+        event_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, attempts INTEGER NOT NULL,
+        reason TEXT NOT NULL, failed_at INTEGER NOT NULL)""")
     conn.commit()
     return conn
 
@@ -152,42 +182,43 @@ def enqueue_events(events: list[dict[str, Any]], db_path: Path | None = None) ->
 def ingest_spool(spool_path: Path | None = None, db_path: Path | None = None) -> tuple[int, int]:
     """Atomically rotate and drain the JSONL spool written by the core audit plugin."""
     sp = spool_path or default_spool_path()
-    if not sp.is_file() or sp.stat().st_size == 0:
+    if not sp.parent.is_dir():
         return 0, 0
-    rotated = sp.with_name(f".{sp.name}.{os.getpid()}.{time.time_ns()}.drain")
-    try:
-        os.replace(sp, rotated)
-    except OSError:
-        return 0, 0
-    events: list[dict[str, Any]] = []
-    bad = 0
-    try:
+    # Finish old rotations before touching the current file. Switching identities is
+    # serialized with this operation and aborts if a commit fails.
+    drains = sorted(p for p in sp.parent.iterdir()
+                    if p.name.startswith(f".{sp.name}.") and p.name.endswith(".drain"))
+    added = bad = 0
+    for rotated in drains + [sp]:
+        if rotated == sp:
+            if not sp.is_file() or not sp.stat().st_size:
+                continue
+            rotated = sp.with_name(f".{sp.name}.{os.getpid()}.{time.time_ns()}.drain")
+            os.replace(sp, rotated)
+        events = []
         for line in rotated.read_text(encoding="utf-8", errors="replace").splitlines():
-            s = line.strip()
-            if not s:
+            if not line.strip():
                 continue
             try:
-                obj = json.loads(s)
-                if isinstance(obj, dict):
-                    events.append(obj)
-                else:
-                    bad += 1
+                events.append(json.loads(line))
             except json.JSONDecodeError:
                 bad += 1
-        added, dropped = enqueue_events(events, db_path=db_path)
-        return added, dropped + bad
-    finally:
-        rotated.unlink(missing_ok=True)
+        count, dropped = enqueue_events(events, db_path=db_path)
+        added += count
+        bad += dropped
+        rotated.unlink()
+    return added, bad
 
 
 def queue_status(db_path: Path | None = None) -> dict[str, Any]:
     path = db_path or default_queue_db()
     if not path.is_file():
-        return {"db_path": str(path), "pending": 0, "failed_max": 0}
+        return {"db_path": str(path), "pending": 0, "failed_max": 0, "dead_letters": 0}
     with closing(_connect(path)) as conn:
         pending = int(conn.execute("SELECT COUNT(*) FROM queue").fetchone()[0])
         failed_max = int(conn.execute("SELECT COALESCE(MAX(attempts), 0) FROM queue").fetchone()[0])
-    return {"db_path": str(path), "pending": pending, "failed_max": failed_max}
+        dead = conn.execute("SELECT COUNT(*) FROM dead_letters").fetchone()[0]
+    return {"db_path": str(path), "pending": pending, "failed_max": failed_max, "dead_letters": dead}
 
 
 def flush_queue(
@@ -199,8 +230,12 @@ def flush_queue(
     batch_size: int = 200,
     timeout_s: int = 15,
     refresh_fn: Any | None = None,
+    allow_insecure_http: bool = False,
 ) -> dict[str, Any]:
     """Drain spool and upload due events in batches. Never raises on transient network failure."""
+    check_url(hub_url, allow_insecure_http)
+    if db_path is None or db_path == default_queue_db():
+        raise ValueError("上传审计需要已登录账号的独立队列")
     ingested, dropped = ingest_spool(spool_path=spool_path, db_path=db_path)
     path = db_path or default_queue_db()
     batch_size = max(1, min(int(batch_size), 200))
@@ -212,15 +247,10 @@ def flush_queue(
     refreshed = False
 
     endpoint = hub_url.rstrip("/") + "/api/v1/audit/batch"
-    while True:
-        now_ts = int(time.time())
-        with closing(_connect(path)) as conn:
-            rows = conn.execute(
-                "SELECT id, payload_json, attempts FROM queue WHERE next_retry_at <= ? ORDER BY id ASC LIMIT ?",
-                (now_ts, batch_size),
-            ).fetchall()
-        if not rows:
-            break
+    opener = urllib.request.build_opener(SameOriginRedirect())
+
+    def send(rows: list[sqlite3.Row]) -> bool:
+        nonlocal token, refreshed, sent, duplicates, rejected
         events = [json.loads(r["payload_json"]) for r in rows]
         ids = [int(r["id"]) for r in rows]
         body = json.dumps({"events": events}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -235,34 +265,47 @@ def flush_queue(
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-                data = json.loads(resp.read(65536).decode("utf-8", errors="replace") or "{}")
-            sent += int(data.get("inserted", 0))
-            duplicates += int(data.get("duplicates", 0))
+            with opener.open(req, timeout=timeout_s) as resp:
+                data = json.loads(resp.read(65536).decode("utf-8"))
+            counts = [data.get(k) for k in ("inserted", "duplicates")]
+            if data.get("ok") is False or any(type(n) is not int or n < 0 for n in counts) or sum(counts) != len(rows):
+                raise ValueError("Incomplete audit acknowledgement")
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if exc.code == 401 and refresh_fn and not refreshed:
+                refreshed = True
+                new_token = refresh_fn()
+                if new_token:
+                    token = new_token
+                    return send(rows)
+            if exc.code == 422:
+                if len(rows) > 1:
+                    mid = len(rows) // 2
+                    return send(rows[:mid]) and send(rows[mid:])
+                rejected += 1
+                _schedule_retry(path, rows, int(time.time()), invalid=True)
+                errors.append("HTTP 422 (dead letter)")
+                return True
+            errors.append(f"HTTP {exc.code}")
+        except (OSError, ValueError, AttributeError) as exc:
+            errors.append(type(exc).__name__)
+        else:
             with closing(_connect(path)) as conn:
                 conn.executemany("DELETE FROM queue WHERE id = ?", [(i,) for i in ids])
                 conn.commit()
-        except urllib.error.HTTPError as exc:
-            if exc.code == 401 and refresh_fn is not None and not refreshed:
-                refreshed = True
-                new_tok = refresh_fn()
-                if new_tok:
-                    token = new_tok
-                    continue
-            if exc.code == 422:
-                # Server rejected batch schema; drop poisoned rows so queue cannot wedge permanently.
-                rejected += len(ids)
-                with closing(_connect(path)) as conn:
-                    conn.executemany("DELETE FROM queue WHERE id = ?", [(i,) for i in ids])
-                    conn.commit()
-                errors.append("HTTP 422 (dropped invalid metadata batch)")
-                continue
-            errors.append(f"HTTP {exc.code}")
-            _schedule_retry(path, rows, now_ts)
-            break
-        except Exception as exc:
-            errors.append(type(exc).__name__)
-            _schedule_retry(path, rows, now_ts)
+            sent += counts[0]
+            duplicates += counts[1]
+            return True
+        _schedule_retry(path, rows, int(time.time()))
+        return False
+
+    while True:
+        with closing(_connect(path)) as conn:
+            rows = conn.execute(
+                "SELECT id, payload_json, attempts FROM queue WHERE next_retry_at <= ? ORDER BY id ASC LIMIT ?",
+                (int(time.time()), batch_size),
+            ).fetchall()
+        if not rows or not send(rows):
             break
 
     st = queue_status(path)
@@ -274,15 +317,20 @@ def flush_queue(
         "duplicates": duplicates,
         "rejected": rejected,
         "pending": st["pending"],
+        "dead_letters": st["dead_letters"],
         "errors": errors,
     }
 
 
-def _schedule_retry(path: Path, rows: list[sqlite3.Row], now_ts: int) -> None:
+def _schedule_retry(path: Path, rows: list[sqlite3.Row], now_ts: int, *, invalid: bool = False) -> None:
     with closing(_connect(path)) as conn:
         for r in rows:
             attempts = int(r["attempts"]) + 1
-            if attempts >= 20:
+            if invalid or attempts >= 20:
+                conn.execute(
+                    "INSERT OR REPLACE INTO dead_letters SELECT event_id, payload_json, ?, ?, ? FROM queue WHERE id=?",
+                    (attempts, "HTTP 422" if invalid else "retry limit", now_ts, r["id"]),
+                )
                 conn.execute("DELETE FROM queue WHERE id = ?", (int(r["id"]),))
             else:
                 backoff = min(3600, 15 * (2 ** min(attempts - 1, 8)))
@@ -304,27 +352,38 @@ def main(argv: list[str] | None = None) -> int:
     p_fl.add_argument("--hub-url", required=True)
     p_fl.add_argument("--token-env", default="QJ_HUB_ACCESS_TOKEN")
     args = parser.parse_args(argv)
+    # Share the authenticated session and lock with hub_sync. Never let a caller
+    # label a shared spool with an arbitrary username or supply another Hub's token.
+    import hub_sync
 
+    with hub_sync._session_lock():
+        return _run(args, hub_sync._load_session())
+
+
+def _run(args, session):
+    db = default_queue_db(session.get("hub_url", ""), session.get("user", {}).get("username", ""))
     if args.cmd == "status":
-        print(json.dumps(queue_status(), ensure_ascii=False))
+        print(json.dumps(queue_status(db), ensure_ascii=False))
         return 0
     if args.cmd == "ingest-spool":
-        added, dropped = ingest_spool()
+        added, dropped = ingest_spool(db_path=db)
         print(json.dumps({"added": added, "dropped": dropped}, ensure_ascii=False))
         return 0
     if args.cmd == "enqueue":
         raw = args.raw_json if args.raw_json is not None else sys.stdin.read()
         obj = json.loads(raw)
         items = obj if isinstance(obj, list) else [obj]
-        added, dropped = enqueue_events(items)
+        added, dropped = enqueue_events(items, db_path=db)
         print(json.dumps({"added": added, "dropped": dropped}, ensure_ascii=False))
         return 0
     if args.cmd == "flush":
-        tok = os.environ.get(args.token_env, "").strip()
-        if not tok:
-            print(json.dumps({"ok": False, "error": f"{args.token_env} not set"}, ensure_ascii=False))
+        token = session.get("access_token")
+        requested = os.environ.get(args.token_env, "").strip()
+        if (not token or session.get("must_change_password") or db == default_queue_db()
+                or args.hub_url.rstrip("/") != session.get("hub_url") or (requested and requested != token)):
+            print(json.dumps({"ok": False, "error": "需要匹配的中心登录会话"}, ensure_ascii=False))
             return 1
-        res = flush_queue(args.hub_url, tok)
+        res = flush_queue(session["hub_url"], token, db_path=db)
         print(json.dumps(res, ensure_ascii=False))
         return 0 if res["ok"] else 1
     return 2

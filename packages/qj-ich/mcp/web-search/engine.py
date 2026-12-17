@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import os
 import re
 import socket
+import urllib.error
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
@@ -53,6 +55,11 @@ def validate_query(query: str) -> str:
     q = re.sub(r"\s+", " ", query).strip()
     if len(q) > 200:
         raise ValueError("query too long (max 200 characters); use concise craft keywords only")
+    _check_sensitive(q)
+    return q
+
+
+def _check_sensitive(q: str) -> None:
     for label, pat in PII_PATTERNS:
         if pat.search(q):
             raise QueryBlockedError(
@@ -66,7 +73,6 @@ def validate_query(query: str) -> str:
             raise QueryBlockedError(f"Outbound query blocked: invalid QJ_ICH_SEARCH_DENY_REGEX ({exc}).") from exc
         if matched:
             raise QueryBlockedError("Outbound query blocked by configured internal deny-regex.")
-    return q
 
 
 def classify_authority(url: str) -> tuple[str, int]:
@@ -85,8 +91,6 @@ def classify_authority(url: str) -> tuple[str, int]:
     for d in MUSEUM_DOMAINS:
         if host == d or host.endswith("." + d):
             return "museum", 1
-    if "museum" in host or "bwg" in host:
-        return "museum", 1
     for d in ACADEMIC_SUFFIXES:
         if host.endswith(d):
             return "academic", 2
@@ -106,7 +110,8 @@ def _is_forbidden_ip(ip_str: str) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     return bool(
-        ip.is_private
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_multicast
@@ -122,6 +127,9 @@ def validate_public_url(url: str, *, resolve_dns: bool = True) -> str:
     parsed = urllib.parse.urlsplit(url.strip())
     if parsed.scheme not in ("http", "https"):
         raise UnsafeUrlError(f"Unsupported URL scheme: {parsed.scheme!r} (only http/https allowed)")
+    if parsed.username is not None or "\\" in parsed.netloc or "%" in parsed.netloc:
+        raise UnsafeUrlError("Invalid authority")
+    _check_url_terms(parsed)
     host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host or host in ("localhost", "localhost.localdomain") or host.endswith(".local") or host.endswith(".internal"):
         raise UnsafeUrlError(f"Blocked local/internal host: {host!r}")
@@ -136,15 +144,75 @@ def validate_public_url(url: str, *, resolve_dns: bool = True) -> str:
         return url.strip()
 
     if resolve_dns:
-        try:
-            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
-        except socket.gaierror as exc:
-            raise RuntimeError(f"DNS resolution failed for {host}: {exc}") from exc
-        for info in infos:
-            addr = info[4][0]
-            if _is_forbidden_ip(addr):
-                raise UnsafeUrlError(f"Host {host!r} resolved to non-public address")
+        _addresses(host, parsed.port or (443 if parsed.scheme == "https" else 80))
     return url.strip()
+
+
+def _check_url_terms(parsed):
+    for value in (parsed.path, parsed.query):
+        for _ in range(4):
+            decoded = urllib.parse.unquote_plus(value)
+            _check_sensitive(decoded)
+            if decoded == value:
+                break
+            value = decoded
+        else:
+            raise UnsafeUrlError("Excessively encoded URL")
+
+
+def _addresses(host: str, port: int):
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not infos or any(_is_forbidden_ip(info[4][0]) for info in infos):
+        raise UnsafeUrlError("Non-public destination")
+    return infos
+
+
+def _connect_public(address, timeout, source_address=None):
+    # Connect to the exact sockaddr validated above. http.client keeps the DNS
+    # hostname for Host, TLS SNI and certificate validation.
+    error = None
+    for family, socktype, proto, _, addr in _addresses(*address):
+        sock = socket.socket(family, socktype, proto)
+        try:
+            sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(addr)
+            return sock
+        except OSError as exc:
+            sock.close()
+            error = exc
+    raise error
+
+
+class _PublicHandler(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
+    def _open(self, req, connection):
+        if getattr(req, "configured_backend", False):
+            return self.do_open(connection, req)
+        validate_public_url(req.full_url, resolve_dns=False)
+
+        def pinned(*args, **kwargs):
+            client = connection(*args, **kwargs)
+            client._create_connection = _connect_public
+            return client
+
+        try:
+            return self.do_open(pinned, req)
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, UnsafeUrlError):
+                raise exc.reason from exc
+            raise
+
+    def http_open(self, req):
+        return self._open(req, http.client.HTTPConnection)
+
+    def https_open(self, req):
+        return self._open(req, http.client.HTTPSConnection)
+
+
+def _open_public(req):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _PublicHandler(), _SafeRedirectHandler())
+    return opener.open(req, timeout=DEFAULT_TIMEOUT)
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -242,7 +310,7 @@ def rank_results(raw_results: list[dict[str, str]], *, authoritative_only: bool 
             continue
         seen_urls.add(url)
         tier, prio = classify_authority(url)
-        if authoritative_only and tier not in ("official", "museum", "academic", "organization"):
+        if authoritative_only and tier not in ("official", "museum", "academic"):
             continue
         enriched.append(
             (
@@ -263,7 +331,7 @@ def rank_results(raw_results: list[dict[str, str]], *, authoritative_only: bool 
 def _search_duckduckgo(query: str) -> list[dict[str, str]]:
     url = "https://lite.duckduckgo.com/lite/?" + urllib.parse.urlencode({"q": query, "kl": "cn-zh"})
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Language": "zh-CN,zh;q=0.9"})
-    with urllib.request.urlopen(req, timeout=DEFAULT_TIMEOUT) as resp:
+    with _open_public(req) as resp:
         html = resp.read(1_048_576).decode("utf-8", errors="replace")
     parser = _DDGLiteParser()
     parser.feed(html)
@@ -273,7 +341,18 @@ def _search_duckduckgo(query: str) -> list[dict[str, str]]:
 def _search_searxng(query: str, base_url: str) -> list[dict[str, str]]:
     endpoint = base_url.rstrip("/") + "/search?" + urllib.parse.urlencode({"q": query, "format": "json", "language": "zh-CN"})
     req = urllib.request.Request(endpoint, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=DEFAULT_TIMEOUT) as resp:
+    # Only the explicitly configured search endpoint may be on the intranet.
+    parsed = urllib.parse.urlsplit(base_url)
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None
+            or parsed.query or parsed.fragment):
+        raise UnsafeUrlError("Invalid configured SearXNG endpoint")
+    _check_url_terms(urllib.parse.urlsplit(endpoint))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _SafeRedirectHandler(), _PublicHandler())
+
+    # The first request alone uses a standard connection. All redirected requests
+    # go through the public-only handler, including same-origin redirects.
+    req.configured_backend = True
+    with opener.open(req, timeout=DEFAULT_TIMEOUT) as resp:
         payload = json.loads(resp.read(1_048_576).decode("utf-8", errors="replace"))
     return [
         {"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")}
@@ -317,11 +396,10 @@ def fetch_public_page(url: str, *, max_chars: int = 6000) -> dict[str, Any]:
     provider = os.environ.get("QJ_ICH_SEARCH_PROVIDER", "duckduckgo").strip().lower()
     if provider in ("disabled", "off", "none"):
         return {"url": url, "disabled": True, "message": "Outbound page fetch is disabled by policy.", "text": ""}
-    safe_url = validate_public_url(url, resolve_dns=True)
+    safe_url = validate_public_url(url, resolve_dns=False)
     max_chars = max(500, min(int(max_chars), 20000))
-    opener = urllib.request.build_opener(_SafeRedirectHandler())
     req = urllib.request.Request(safe_url, headers={"User-Agent": USER_AGENT, "Accept-Language": "zh-CN,zh;q=0.9"})
-    with opener.open(req, timeout=DEFAULT_TIMEOUT) as resp:
+    with _open_public(req) as resp:
         ctype = (resp.headers.get("Content-Type") or "").lower()
         raw = resp.read(1_048_576)
         charset = resp.headers.get_content_charset() or "utf-8"
