@@ -152,7 +152,10 @@ def live(cli, root, role, gateway):
             try:
                 rows = call("/api/agent")
                 models = call("/api/model")
-            except urllib.error.HTTPError:
+            except urllib.error.HTTPError as exc:
+                if exc.code == 503:
+                    time.sleep(0.25)
+                    continue
                 raise
             except (urllib.error.URLError, TimeoutError):
                 time.sleep(0.25)
