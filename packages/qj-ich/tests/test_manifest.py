@@ -85,9 +85,23 @@ def test_admin_policy_hides_dev_agents_and_allows_custom():
     assert not any(p["action"] == "provider.use" for p in compiled["policies"])
 
 
-def test_reviewer_policy_blocks_fill_tool():
-    compiled = cm.compile_opencode_config(_default_manifest(), role_policy=_role_policy("reviewer"))
-    assert {"action": "tool.use", "resource": "qj-ich-docx_fill_activity_docx:*", "effect": "deny"} in compiled["policies"]
+@pytest.mark.parametrize("role", ["readonly", "reviewer"])
+def test_restricted_system_policies_apply_to_both_primary_agents(role):
+    servers = cm.build_mcp_servers(docx_server="docx.py", archive_server="archive.py", search_server="search.py")
+    system = cm.compile_opencode_config(_default_manifest(), role_policy=_role_policy(role),
+                                        mode="system", mcp_servers=servers)
+    assert system["mcp"]["servers"]["qj-ich-docx"]["environment"]["QJ_ICH_DOCX_READONLY"] == "1"
+    tools = [r for r in system["policies"] if r["action"] == "tool.use"]
+    assert all(r["effect"] == "deny" for r in tools), "An allow rule could override the system restrictions"
+    assert {
+        "write:*", "edit:*", "patch:*", "shell:*", "execute:*", "websearch:*", "webfetch:*",
+        "qj-ich-docx_fill_activity_docx:*",
+    } <= {r["resource"] for r in tools}
+    mcp = [r for r in system["policies"] if r["action"] == "mcp.use"]
+    assert mcp[0] == {"action": "mcp.use", "resource": "*", "effect": "deny"}
+    allowed = {r["resource"] for r in mcp if r["effect"] == "allow"}
+    assert allowed == {"qj-ich-archive", "qj-ich-docx"}
+    assert "qj-ich-search" not in allowed
 
 
 def test_invalid_manifest_rejected():

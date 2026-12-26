@@ -1,4 +1,6 @@
 """[QJ-ICH] Exercise the offline layout on 3.8 or the packaged server on ARM64."""
+from __future__ import annotations
+
 import base64
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -6,6 +8,7 @@ import threading
 import json
 import os
 from pathlib import Path
+import runpy
 import secrets
 import shutil
 import socket
@@ -35,20 +38,32 @@ def offline(root):
         assert set(user["providers"]["ich"]["models"]) >= {"default", "fast", "writer", "vision"}
         assert full["default_agent"] in AGENTS
         assert all(system["agents"][key]["hidden"] for key in ("build", "plan"))
+        if role in ("readonly", "reviewer"):
+            assert full["default_agent"] == "计划"
+            tools = [r for r in system["policies"] if r["action"] == "tool.use"]
+            assert all(r["effect"] == "deny" for r in tools)
+            assert {"write:*", "edit:*", "patch:*", "shell:*", "execute:*", "websearch:*", "webfetch:*",
+                    "qj-ich-docx_fill_activity_docx:*"} <= {r["resource"] for r in tools}
+            mcp = [r for r in system["policies"] if r["action"] == "mcp.use"]
+            assert mcp[0]["resource"] == "*" and mcp[0]["effect"] == "deny"
+            assert {r["resource"] for r in mcp if r["effect"] == "allow"} == {"qj-ich-archive", "qj-ich-docx"}
     for folder in ("client", "mcp"):
         shutil.copytree(PACKAGE / folder, root / folder, ignore=shutil.ignore_patterns("__pycache__"))
     (root / "knowledge").mkdir()
     shutil.copyfile(PACKAGE / "knowledge/tokenizer.py", root / "knowledge/tokenizer.py")
-    subprocess.run([sys.executable, "-c",
-                    "from knowledge.tokenizer import tokenize_for_index; assert tokenize_for_index('名录')"],
-                   cwd=root, check=True)
+    assert runpy.run_path(str(root / "knowledge/tokenizer.py"))["tokenize_for_index"]("名录")
+    docx = runpy.run_path(str(root / "mcp/docx-tools/server.py"))
+    for method, key in (("initialize", "serverInfo"), ("tools/list", "tools")):
+        reply = docx["handle_request"]({"jsonrpc": "2.0", "id": 1, "method": method})
+        assert reply["result"][key]
+        assert not {"engine", "docx", "PIL", "lxml"}.intersection(sys.modules)
     for service in ("docx-tools", "archive-search", "web-search"):
         output = subprocess.check_output(
             [sys.executable, str(root / "mcp" / service / "server.py")], cwd=root,
             input=b'{"jsonrpc":"2.0","id":1,"method":"initialize"}\n', timeout=15)
         reply = json.loads(output)
         assert reply["id"] == 1 and reply["result"]["serverInfo"]
-    print("12 manifest combinations, isolated tokenizer and 3 MCP handshakes passed")
+    print("12 manifest combinations, role limits, isolated tokenizer, lazy DOCX imports and 3 MCP handshakes passed")
 
 
 class Gateway(BaseHTTPRequestHandler):

@@ -319,14 +319,22 @@ def ingest_spool(spool_path: Path | None = None, db_path: Path | None = None) ->
     return added + held_added, bad + held_quarantined
 
 
-def queue_status(db_path: Path | None = None) -> dict[str, Any]:
+def queue_status(db_path: Path | None = None, *, locked: bool = False) -> dict[str, Any]:
     path = db_path or default_queue_db()
-    if not path.is_file():
+    if not path.is_file() or not path.stat().st_size:
         return {"db_path": str(path), "pending": 0, "failed_max": 0, "dead_letters": 0}
-    with closing(_connect(path)) as conn:
-        pending = int(conn.execute("SELECT COUNT(*) FROM queue").fetchone()[0])
-        failed_max = int(conn.execute("SELECT COALESCE(MAX(attempts), 0) FROM queue").fetchone()[0])
-        dead = conn.execute("SELECT COUNT(*) FROM dead_letters").fetchone()[0]
+    # [QJ-ICH] Even mode=ro can create WAL/SHM files. Only a caller holding the
+    # session lock can read a closed database as immutable. Never ignore a live WAL.
+    resolved = path.resolve()
+    uri = resolved.as_uri() + "?mode=ro"
+    if locked and not any(resolved.with_name(resolved.name + suffix).exists() for suffix in ("-wal", "-journal")):
+        uri += "&immutable=1"
+    with closing(sqlite3.connect(uri, uri=True)) as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        pending, failed_max = 0, 0
+        if "queue" in tables:
+            pending, failed_max = conn.execute("SELECT COUNT(*), COALESCE(MAX(attempts), 0) FROM queue").fetchone()
+        dead = conn.execute("SELECT COUNT(*) FROM dead_letters").fetchone()[0] if "dead_letters" in tables else 0
     return {"db_path": str(path), "pending": pending, "failed_max": failed_max, "dead_letters": dead}
 
 
@@ -336,6 +344,7 @@ def flush_queue(
     *,
     db_path: Path | None = None,
     spool_path: Path | None = None,
+    ingestion: tuple[int, int] | None = None,
     batch_size: int = 200,
     timeout_s: int = 15,
     refresh_fn: Any | None = None,
@@ -345,7 +354,7 @@ def flush_queue(
     check_url(hub_url, allow_insecure_http)
     if db_path is None or db_path == default_queue_db():
         raise ValueError("上传审计需要已登录账号的独立队列")
-    ingested, dropped = ingest_spool(spool_path=spool_path, db_path=db_path)
+    ingested, dropped = ingestion if ingestion is not None else ingest_spool(spool_path=spool_path, db_path=db_path)
     path = db_path or default_queue_db()
     batch_size = max(1, min(int(batch_size), 200))
     sent = 0
@@ -472,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
 def _run(args, session):
     db = default_queue_db(session.get("hub_url", ""), session.get("user", {}).get("username", ""))
     if args.cmd == "status":
-        print(json.dumps(queue_status(db), ensure_ascii=False))
+        print(json.dumps(queue_status(db, locked=True), ensure_ascii=False))
         return 0
     if args.cmd == "ingest-spool":
         added, dropped = ingest_spool(db_path=db)

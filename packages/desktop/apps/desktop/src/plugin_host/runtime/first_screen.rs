@@ -191,6 +191,7 @@ pub(super) const CODE_BLOCK_SCAN_BUDGET_BYTES: usize = 2 * 1024 * 1024;
 /// Moves the legacy `settings.keep_screen_active` flag into `plugin.pairing` once before starting.
 pub(super) fn migrate_pairing_keep_screen_active(host: &dyn PluginLifecycleHost, id: &str) {
     if id == "pairing"
+        && !crate::launch::skip_optional_plugins() // [QJ-ICH] Leave legacy preferences untouched offline.
         && host.query(Q::KeepScreenActive)
         && !host.query(Q::StoreHasKey { plugin: "pairing", ns: "plugin.pairing", key: "keepScreenActive" })
     {
@@ -200,7 +201,7 @@ pub(super) fn migrate_pairing_keep_screen_active(host: &dyn PluginLifecycleHost,
 
 /// Whether Pairing should boot its `app_half` to hold `Power.KeepAwake` from launch.
 fn pairing_keep_screen_active(host: &dyn PluginLifecycleHost) -> bool {
-    if !host.query(Q::StoreAnswersFor("pairing")) {
+    if crate::launch::skip_optional_plugins() || !host.query(Q::StoreAnswersFor("pairing")) {
         return false;
     }
     if let Some(v) = host.store_text("pairing", "plugin.pairing", "keepScreenActive") {

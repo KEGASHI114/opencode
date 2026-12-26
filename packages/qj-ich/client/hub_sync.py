@@ -22,7 +22,7 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from functools import wraps
 from pathlib import Path
 from typing import Any
@@ -131,6 +131,13 @@ def _serialized(fn):
                 if sess:
                     sess["sync_error"] = result["error"]
                     _save_session(sess)
+            # [QJ-ICH] Publish while still holding the account lock. A cache failure must
+            # never turn a completed password change or logout into a retry.
+            try:
+                _write_status_snapshot(fn.__name__, result)
+            except (ValueError, OSError, sqlite3.Error):
+                with suppress(OSError):
+                    (config_dir() / "status_snapshot.json").unlink(missing_ok=True)
             return result
     return run
 
@@ -311,28 +318,62 @@ def _request(sess, method, endpoint, allow_insecure_http, **kwargs):
     return result
 
 
-@_serialized
-def cmd_status(*, allow_insecure_http: bool = False) -> dict[str, Any]:
-    sess = _load_session()
+def build_status_payload(sess: dict[str, Any], queue: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The sole allowlist for CLI status, the UI snapshot and audit responses."""
     meta = _meta()
     user = sess.get("user")
-    q = aq.queue_status(_queue(sess))
-    if user:
-        user["must_change_password"] = bool(sess.get("must_change_password"))
+    q = queue if queue is not None else aq.queue_status(_queue(sess), locked=True)
     role = user.get("role") if user else None
     flags = _roles(role)
     has_key = _has_key()
     if meta.get("api_key_managed"):
         has_key = has_key and _digest(config_dir() / "api_key.txt") == meta.get("api_key_sha256")
+    # Server error text and local exceptions can contain credentials or file paths.
+    sync_error = None
+    if sess.get("sync_error"):
+        sync_error = _role_error(flags) if flags["role_mismatch"] else "上次同步失败，请重新同步"
+    hub_url = sess.get("hub_url") if sess else _resolve_hub_url(authenticated=False)
+    if hub_url:
+        try:
+            aq.check_url(hub_url, insecure=True)
+        except ValueError:
+            hub_url = ""
     return {
         "ok": True, "logged_in": bool(sess.get("access_token") and user),
-        "hub_url": _resolve_hub_url(),
-        "user": {k: user.get(k) for k in ("username", "display_name", "role", "must_change_password")} if user else None,
+        "hub_url": hub_url or "",
+        "user": {"username": user.get("username"), "display_name": user.get("display_name"), "role": role,
+                 "must_change_password": bool(sess.get("must_change_password"))} if user else None,
         **flags,
         **{k: meta.get(k) for k in ("manifest_version", "policy_version", "synced_at")},
         "has_api_key": has_key, "must_change_password": bool(sess.get("must_change_password")),
-        "sync_error": sess.get("sync_error"), "audit_pending": q["pending"], "audit_dead_letters": q["dead_letters"],
+        "sync_error": sync_error, "audit_pending": q["pending"], "audit_dead_letters": q["dead_letters"],
     }
+
+
+def _role_error(flags: dict[str, Any]) -> str:
+    return (f"本机安装角色({flags['installed_role']})权限高于当前账号角色({flags['role']})，"
+            f"请联系管理员以 --role {flags['role']} 重装离线包后再同步")
+
+
+def _write_status_snapshot(command: str, result: dict[str, Any]) -> None:
+    if command == "cmd_status" and result["ok"]:
+        status = result
+    elif command == "cmd_flush_audit" and "status" in result:
+        status = result["status"]
+    else:
+        status = build_status_payload(_load_session())
+        if command == "cmd_flush_audit":
+            result["status"] = status
+    # _write_json uses a private (0600) mkstemp sibling followed by os.replace.
+    _write_json(config_dir() / "status_snapshot.json", status)
+
+
+@_serialized
+def cmd_status(*, allow_insecure_http: bool = False) -> dict[str, Any]:
+    sess = _load_session()
+    # Count unsent spool, held and interrupted rotations on boot, before timers are armed.
+    aq.ingest_spool(db_path=_queue(sess))
+    return build_status_payload(sess)
 
 
 @_serialized
@@ -443,8 +484,7 @@ def cmd_sync(*, force: bool = False, skip_reload: bool = False, allow_insecure_h
     _save_session(sess)
     if flags["role_mismatch"]:
         _clear_managed()
-        return {"ok": False, **flags, "has_api_key": False,
-                "error": f"本机安装角色({flags['installed_role']})权限高于当前账号角色({role})，请联系管理员以 --role {role} 重装离线包后再同步"}
+        return {"ok": False, **flags, "has_api_key": False, "error": _role_error(flags)}
 
     versions = {k: data.get(k) for k in ("manifest_version", "policy_version")}
     key = (data.get("bound_api_key") or "").strip()
@@ -502,15 +542,21 @@ def cmd_sync(*, force: bool = False, skip_reload: bool = False, allow_insecure_h
 def cmd_flush_audit(*, allow_insecure_http: bool = False) -> dict[str, Any]:
     sess = _load_session()
     db = _queue(sess)
-    if not sess.get("access_token") or sess.get("must_change_password") or db == aq.default_queue_db():
-        ing, bad = aq.ingest_spool(db_path=db)
-        state = aq.queue_status(db)
+    ing, bad = aq.ingest_spool(db_path=db)
+    state = aq.queue_status(db, locked=True)
+    if not state["pending"] or not sess.get("access_token") or sess.get("must_change_password") or db == aq.default_queue_db():
         return {"ok": True, "skipped": True, "ingested_from_spool": ing, "dropped_invalid": bad,
-                "pending": state["pending"], "dead_letters": state["dead_letters"]}
+                "sent": 0, "duplicates": 0, "rejected": 0, "errors": [],
+                "pending": state["pending"], "dead_letters": state["dead_letters"],
+                "status": build_status_payload(sess, state)}
     result = aq.flush_queue(sess["hub_url"], sess["access_token"], db_path=db,
+                            ingestion=(ing, bad),
                             allow_insecure_http=allow_insecure_http, refresh_fn=lambda: _try_refresh(sess))
     if not result["ok"]:
         result["error"] = result["errors"][0]
+    # A failed token refresh may have cleared the session while sending this batch.
+    current = _load_session()
+    result["status"] = build_status_payload(current, result if _queue(current) == db else None)
     return result
 
 

@@ -81,7 +81,9 @@ pub(super) fn resolve(env: &BTreeMap<String, String>, isolated: bool) -> Result<
     if let Some(rx) = rx {
         return rx.recv().unwrap_or_else(|_| Err("CLI resolution cancelled".into()));
     }
+    let started = rune::time::Instant::now();
     let result = resolve_uncached(env, isolated);
+    crate::launch::log_timing("sidecar.cli_resolve", started);
     let waiters = {
         let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let prev = std::mem::replace(
@@ -111,17 +113,8 @@ pub(super) fn resolve_fast(env: &BTreeMap<String, String>, isolated: bool) -> Op
     {
         return Some(cli.command.clone());
     }
-    if !packaged()
-        && let Some(dev_dir) = env.get("OPENCODE_DESKTOP_CLI_DEV").map(String::as_str).filter(|s| !s.is_empty())
-    {
-        return Some(vec![
-            "bun".into(),
-            "run".into(),
-            "--cwd".into(),
-            dev_dir.into(),
-            "--define=OPENCODE_VERSION=process.env.OPENCODE_VERSION".into(),
-            "src/index.ts".into(),
-        ]);
+    if let Some(command) = dev_command(env) {
+        return Some(command);
     }
     if let Some(bundled) = find_bundled_cli(isolated) {
         return Some(vec![bundled.to_string_lossy().into_owned()]);
@@ -327,34 +320,51 @@ pub(super) fn clean_stages(staged_binary: &Path, running_version: Option<&str>, 
     }
 }
 
+fn dev_command(env: &BTreeMap<String, String>) -> Option<Vec<String>> {
+    let dir = env.get("OPENCODE_DESKTOP_CLI_DEV").filter(|s| !packaged() && !s.is_empty())?;
+    Some(vec!["bun".into(), "run".into(), "--cwd".into(), dir.clone(),
+        "--define=OPENCODE_VERSION=process.env.OPENCODE_VERSION".into(), "src/index.ts".into()])
+}
+
+// [QJ-ICH] Only run an installed, root-managed executable in place. AppImage mounts are temporary.
+#[cfg(unix)]
+fn direct_bundled_cli(bundled: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    if std::env::var_os("APPIMAGE").is_some()
+        || !std::env::var("QJ_ICH_DIRECT_BUNDLED_CLI").is_ok_and(|v| crate::servers::is_truthy_env(&v))
+    {
+        return None;
+    }
+    let path = bundled.canonicalize().ok()?;
+    let home = fs::canonicalize(std::env::var_os("HOME")?).ok()?;
+    if !(path.starts_with("/usr/share") || path.starts_with("/opt")) || path.starts_with(home) {
+        return None;
+    }
+    for entry in path.ancestors() {
+        let meta = entry.metadata().ok()?;
+        if entry == path.as_path() && (!meta.is_file() || meta.mode() & 0o111 == 0) { return None; }
+        if meta.uid() != 0 || meta.mode() & 0o022 != 0 { return None; }
+    }
+    Some(path)
+}
+
 fn resolve_uncached(env: &BTreeMap<String, String>, isolated: bool) -> Result<ResolvedCli, String> {
     // 1. Development CLI override (desktop-cli.ts:55-68).
-    if !packaged()
-        && let Some(dev_dir) = env.get("OPENCODE_DESKTOP_CLI_DEV").map(String::as_str).filter(|s| !s.is_empty())
-    {
-        let version = env
-            .get("OPENCODE_VERSION")
-            .cloned()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "local".into());
-        return Ok(ResolvedCli {
-            version: Some(version),
-            command: vec![
-                "bun".into(),
-                "run".into(),
-                "--cwd".into(),
-                dev_dir.into(),
-                "--define=OPENCODE_VERSION=process.env.OPENCODE_VERSION".into(),
-                "src/index.ts".into(),
-            ],
-            staged_binary: None,
-            bundled: true,
-        });
+    if let Some(command) = dev_command(env) {
+        let version = env.get("OPENCODE_VERSION").filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| "local".into());
+        return Ok(ResolvedCli { version: Some(version), command, staged_binary: None, bundled: true });
     }
 
     // 2. Bundled opencode-cli shipped alongside this app (desktop-cli.ts:74-86).
     if let Some(bundled) = find_bundled_cli(isolated) {
         let version = bundled_version(&bundled)?;
+        #[cfg(unix)]
+        if let Some(bundled) = direct_bundled_cli(&bundled) {
+            return Ok(ResolvedCli {
+                version: Some(version), command: vec![bundled.to_string_lossy().into_owned()],
+                staged_binary: None, bundled: true,
+            });
+        }
         let (binary, staged) = if packaged() || isolated {
             match stage_cli(&bundled, &version) {
                 Ok(dest) => (dest.clone(), Some(dest)),

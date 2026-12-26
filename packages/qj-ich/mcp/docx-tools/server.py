@@ -7,6 +7,7 @@ transport). Diagnostic messages are written exclusively to stderr.
 
 from __future__ import annotations
 
+import importlib
 import json
 import sys
 import traceback
@@ -18,7 +19,7 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-import engine  # noqa: E402
+engine = None
 
 SERVER_NAME = "qj-ich-docx"
 SERVER_VERSION = "0.1.0"
@@ -174,7 +175,16 @@ def _log(msg: str) -> None:
     sys.stderr.flush()
 
 
+def _get_engine():
+    # [QJ-ICH] Keep initialize and tools/list independent of the Word and image libraries.
+    global engine
+    if engine is None:
+        engine = importlib.import_module("engine")
+    return engine
+
+
 def _dispatch_tool(name: str, arguments: dict[str, Any]) -> Any:
+    engine = _get_engine()
     if name == "inspect_activity_folder":
         return engine.inspect_activity_folder(arguments["folder_path"])
     if name == "read_activity_docx":

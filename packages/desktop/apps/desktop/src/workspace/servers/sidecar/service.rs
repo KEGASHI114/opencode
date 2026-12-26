@@ -39,9 +39,9 @@ const SHUTDOWN_DEADLINE_MS: u32 = 10_000;
 /// (`shutdownLogFlush`, `packages/client/src/service.ts:40-41`).
 const SHUTDOWN_LOG_FLUSH_MS: u32 = 1_500;
 const STOP_POLL_INTERVAL_MS: u32 = 50;
-/// Synchronous graceful-stop cap on app quit before escalating to force terminate, keeping
-/// `shutdown_on_quit` snappy instead of blocking the UI thread for the full daemon teardown budget.
-const QUIT_STOP_TIMEOUT_MS: u32 = 2_000;
+// [QJ-ICH] MCP stdio needs up to 2 s for EOF and 2 s for SIGTERM. Leave 1 s for
+// service cleanup, then at most 500 ms for forced exit inside the 10 s app deadline.
+const QUIT_STOP_TIMEOUT_MS: u32 = 5_000;
 /// Bounded wait after `SIGKILL`/`TerminateProcess`: a force-killed process exits immediately
 /// unless wedged in uninterruptible kernel state.
 const FORCE_STOP_TIMEOUT_MS: u32 = 500;
@@ -76,8 +76,7 @@ const _: () = assert!(
             >= (SHUTDOWN_DEADLINE_MS + SHUTDOWN_LOG_FLUSH_MS) as u128
 );
 
-/// Bounded stop timing for synchronous app quit (`shutdown_on_quit`), capping the graceful wait
-/// to 2 s before escalating to [`process::terminate_force`].
+/// Bounded stop timing for synchronous app quit (`shutdown_on_quit`).
 pub(super) const QUIT_TIMING: EnsureTiming = EnsureTiming {
     stop_poll_attempts: QUIT_STOP_TIMEOUT_MS.div_ceil(STOP_POLL_INTERVAL_MS),
     ..DEFAULT_TIMING
@@ -677,7 +676,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                         (opts.on_retry)(RetryNotice::Competing);
                     }
                     pool.evict(svc.info.pid);
-                    let _ = stop(opts.file, pty, opts.timing);
+                    stop(opts.file, pty, opts.timing)?; // [QJ-ICH] Do not retry an unsignalable service.
                     backoff.reset();
                 }
                 Decision::Wait => {}
@@ -736,18 +735,23 @@ pub(super) fn stop(file: &Path, pty: PtyMode, timing: EnsureTiming) -> Result<()
     Ok(())
 }
 
-/// 50ms cadence bounded by `attempts`, for stop escalation
-/// (`packages/client/src/effect/service.ts:166-168`).
-fn wait_until_stopped(pid: u32, interval: Duration, attempts: u32) -> bool {
+// [QJ-ICH] Only poll after a delivered signal. Preserve the registration on EPERM.
+fn signal_and_wait(pid: u32, signal: process::Signal, interval: Duration, attempts: u32) -> std::io::Result<bool> {
+    match process::signal(pid, signal)? {
+        process::Outcome::AlreadyExited => return Ok(true),
+        #[cfg(windows)]
+        process::Outcome::NoGracefulChannel => return Ok(!process::is_alive(pid)),
+        process::Outcome::Sent => {}
+    }
     for attempt in 0..=attempts {
-        if !process::is_alive(pid) {
-            return true;
+        if matches!(process::signal(pid, process::Signal::Check)?, process::Outcome::AlreadyExited) {
+            return Ok(true);
         }
         if attempt < attempts {
             std::thread::sleep(interval);
         }
     }
-    false
+    Ok(false)
 }
 
 /// terminate() (packages/client/src/promise/service.ts:145-158).
@@ -756,15 +760,16 @@ fn terminate(file: &Path, info: &Info, timing: EnsureTiming) -> Result<(), Strin
     if !same_info(&current, info) {
         return Ok(());
     }
-    let signaled = process::terminate_graceful(info.pid);
-    if !(signaled && wait_until_stopped(info.pid, timing.stop_poll_interval, timing.stop_poll_attempts))
-        && process::is_alive(info.pid)
+    let stop = |signal, attempts| {
+        signal_and_wait(info.pid, signal, timing.stop_poll_interval, attempts).map_err(|err| match err.kind() {
+            std::io::ErrorKind::PermissionDenied => "Permission denied stopping background service".to_owned(),
+            _ => format!("Failed to signal background service: {err}"),
+        })
+    };
+    if !stop(process::Signal::Graceful, timing.stop_poll_attempts)?
+        && !stop(process::Signal::Force, timing.stop_poll_attempts.min(FORCE_STOP_POLL_ATTEMPTS))?
     {
-        process::terminate_force(info.pid);
-        let force_attempts = timing.stop_poll_attempts.min(FORCE_STOP_POLL_ATTEMPTS);
-        if !wait_until_stopped(info.pid, timing.stop_poll_interval, force_attempts) {
-            return Err(format!("Server process {} is still running", info.pid));
-        }
+        return Err(format!("Server process {} is still running", info.pid));
     }
     if let Some(latest) = read_info(file)
         && same_info(&latest, info)

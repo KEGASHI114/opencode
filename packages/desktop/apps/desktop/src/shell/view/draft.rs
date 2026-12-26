@@ -207,6 +207,19 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         Some(h) => el().key("above").h(h).shrink(),
         None => el().key("above").grow(0.16),
     };
+    // [QJ-ICH] Only the palette mode and panel geometry affect these pinned decorations.
+    let show_backdrop = width == 0.0 || width >= 720.0;
+    let show_corners = width == 0.0 || width >= 760.0;
+    let inputs = (p.dark, width.to_bits(), panel_h.to_bits(), show_backdrop, show_corners);
+    let backdrop = rune::region_with("ich-museum-backdrop", inputs, || {
+        col()
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .a11y_hidden()
+            .inert()
+            .children(super::brand::museum_backdrop(p, show_backdrop))
+            .child(super::brand::top_cinnabar_rule(p))
+            .children(super::brand::corner_ornaments(p, show_corners))
+    });
     let root = col()
         .key("draft")
         .paint_order(-1)
@@ -214,9 +227,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         .grow(1.0)
         .w_full()
         .children(crate::speech::listening(s).then(draft_heading))
-        .children(super::brand::museum_backdrop(p, width == 0.0 || width >= 720.0))
-        .child(super::brand::top_cinnabar_rule(p))
-        .children(super::brand::corner_ornaments(p, width == 0.0 || width >= 760.0));
+        .child(backdrop);
     let header = row().key("header").h(48.0).pl(14.0).center_y().child(collapsed_slot(s));
     let header = if chrome().sidebar_header() { header.window_drag_thresholded() } else { header };
     let root = root.child(header);

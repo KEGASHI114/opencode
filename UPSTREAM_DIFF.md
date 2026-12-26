@@ -79,6 +79,17 @@ The offline client, Hub and guide were delivered in the preceding commit. Batch 
 | `.github/workflows/build-kylin-arm64.yml`<br>`.github/workflows/check-qj-ich.yml`<br>`.github/workflows/qj-ich-privacy.py`<br>`.github/workflows/qj-ich-smoke.py`<br>`.github/workflows/qj-ich-workbench.mjs` | P0-01, P0-04, P2-19 through P2-21. Run shared fail-closed privacy checks, Python 3.8 offline layout checks, workbench and guardrail checks, and ARM64 service and gateway probes. Verify release channels, checksums and both installed launchers. |
 | `UPSTREAM_DIFF.md` | Record both audit batches and their verification boundaries. |
 
+### Kirin 9000C and KylinOS V10 SP1
+
+| Paths | Change |
+| --- | --- |
+| `packages/desktop/apps/desktop/src/workspace/servers/sidecar/{shell_env,mod,cli}.rs` | P0. `QJ_ICH_INHERIT_ENV_ONLY=1` skips login shells. Cached CLI lookups never start or wait for a shell. Protect launcher settings and keep service profiles deterministic. `QJ_ICH_DIRECT_BUNDLED_CLI=1` bypasses staging only for root-managed Unix executables under `/usr/share` or `/opt` outside HOME and AppImage. Both switches also accept `true` and `yes`. |
+| `packages/desktop/apps/desktop/src/workspace/servers/sidecar/{process,service}.rs` | P0. Stop immediately on ESRCH or EPERM, retaining the registration on denial. Allow 5 s for graceful shutdown (2 s EOF, 2 s SIGTERM, 1 s cleanup) and 500 ms after forced termination. |
+| `packages/desktop/apps/desktop/src/workspace/lifecycle/launch/mod.rs`, `packages/desktop/apps/desktop/src/plugin_host/runtime/first_screen.rs` | P0/P1. Arm the normal 10 s deadline before plugin teardown, preserving update and training budgets. `QJ_ICH_DIAG_TIMING=1` or `OPENCODE_LAUNCH_TRACE=1` logs only phase durations. Skip engine fetch and pairing keep-awake startup for an explicitly empty build-time browser source or `QJ_ICH_DISABLE_UNNEEDED_PLUGINS=1`. |
+| `packages/desktop/plugins/qj-ich/init.js`, `packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json`, `packages/qj-ich/client/{hub_sync,audit_queue}.py` | P0. Publish private, allowlisted status snapshots, return status with uploads, and read idle queues without writer setup. Check on local execution completion, sync and logout. Retry only pending work. Refresh native hash and event subscriptions. Restrict activity forms and route read-only publicity to 计划. |
+| `packages/desktop/apps/desktop/assets/brand/ich-ink-landscape-{light,dark}.png`, `packages/desktop/apps/desktop/src/shell/view/{brand,draft}.rs` | P1. Trim 82 transparent rows, retain the pinned decorations independently, skip the CPU halo and outline dark seals. |
+| `packages/qj-ich/mcp/docx-tools/server.py`, `packages/qj-ich/tests/{test_client_sync,test_manifest}.py`, `.github/workflows/qj-ich-{smoke.py,workbench.mjs}` | P0/P1. Load the document engine on first tool call. Verify lightweight discovery, role boundaries, snapshot privacy and idle/retry behavior. Run the offline tokenizer check from a file for KySec. |
+
 ### Integration notes
 
 - The Server HTTP API and reload route are unchanged. An empty successful reload response is valid. The desktop pins changes to its own sidecar and refreshes catalogs after acknowledgement.

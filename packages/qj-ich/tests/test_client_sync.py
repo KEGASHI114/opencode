@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sqlite3
 import subprocess
 import urllib.error
@@ -294,6 +295,95 @@ def test_invalid_user_config_preserved_and_paths(local, mock_hub, monkeypatch):
 
 def _event(identity):
     return {"event_id": identity, "status": "ok", "event_type": "tool.call"}
+
+
+def test_private_status_snapshot_tracks_all_commands(local, mock_hub):
+    url, _, key = mock_hub
+    path = hs.config_dir() / "status_snapshot.json"
+
+    def snapshot():
+        text = path.read_text(encoding="utf-8")
+        if os.name == "posix":
+            assert path.stat().st_mode & 0o777 == 0o600
+        assert not list(path.parent.glob(".status_snapshot.json.*"))
+        value = json.loads(text)
+        assert set(value) == {
+            "ok", "logged_in", "hub_url", "user", "role", "installed_role", "installed_role_unknown",
+            "role_mismatch", "role_capped", "manifest_version", "policy_version", "synced_at",
+            "has_api_key", "must_change_password", "sync_error", "audit_pending", "audit_dead_letters",
+        }
+        if value["user"]:
+            assert set(value["user"]) == {"username", "display_name", "role", "must_change_password"}
+        for secret in (key, "goodpass", "tok-1", "ref-1", "test-access", "test-refresh"):
+            assert secret not in text
+        return value
+
+    assert hs.cmd_status() == snapshot()
+    assert hs.cmd_login(url, "member", "goodpass")["ok"]
+    assert snapshot()["logged_in"] and not snapshot()["has_api_key"]
+    session = hs._load_session()
+    session["user"]["password"] = key
+    session["sync_error"] = key
+    hs._save_session(session)
+    path.unlink()
+    assert hs.cmd_change_password("old", "new")["ok"]
+    assert snapshot()["sync_error"]
+    assert hs.cmd_sync(skip_reload=True)["ok"]
+    assert snapshot()["has_api_key"] and not snapshot()["sync_error"]
+    path.unlink()
+    assert hs.cmd_flush_audit()["status"] == snapshot() == hs.cmd_status()
+    assert hs.cmd_logout()["ok"]
+    assert not snapshot()["logged_in"] and snapshot()["user"] is None
+
+
+def test_empty_audit_skips_uploader_and_queue_writer(local, mock_hub, monkeypatch):
+    url, state, _ = mock_hub
+    assert hs.cmd_login(url, "member", "goodpass")["ok"]
+    db = aq.default_queue_db(url, "member")
+    spool = aq.default_spool_path()
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Idle audit must not open the queue writer or uploader")
+
+    monkeypatch.setattr(hs.aq, "flush_queue", unexpected)
+    monkeypatch.setattr(hs.aq, "_connect", unexpected)
+    result = hs.cmd_flush_audit()
+    assert result["skipped"] and result["status"]["audit_pending"] == 0
+    assert not db.exists() and not spool.parent.exists()
+    aq.enqueue_events([], db_path=db)
+    spool.touch()
+    spool.with_name(spool.name + ".unattributed.held").touch()
+    before = {p.name: p.stat().st_mtime_ns for p in spool.parent.iterdir()}
+    assert hs.cmd_flush_audit() == result
+    assert {p.name: p.stat().st_mtime_ns for p in spool.parent.iterdir()} == before
+    assert not state["batches"]
+
+
+def test_status_reads_uncheckpointed_audit_events(local, mock_hub):
+    url, _, _ = mock_hub
+    assert hs.cmd_login(url, "member", "goodpass")["ok"]
+    db = aq.default_queue_db(url, "member")
+    with closing(aq._connect(db)):
+        aq.enqueue_events([_event("in-wal")], db_path=db)
+        assert db.with_name(db.name + "-wal").stat().st_size > 0
+        assert hs.cmd_status()["audit_pending"] == 1
+
+
+def test_boot_status_finds_spool_and_flush_reports_pending_or_drained(local, mock_hub):
+    url, state, _ = mock_hub
+    assert hs.cmd_login(url, "member", "goodpass")["ok"]
+    spool = aq.default_spool_path()
+    spool.parent.mkdir()
+    spool.write_text(json.dumps(_event("queued")), encoding="utf-8")
+    assert hs.cmd_status()["audit_pending"] == 1 and not state["batches"]
+    sent = hs.cmd_flush_audit()
+    assert sent["sent"] == 1 and sent["status"]["audit_pending"] == 0
+    state["incomplete"] = True
+    spool.write_text(json.dumps(_event("retry")), encoding="utf-8")
+    retry = hs.cmd_flush_audit()
+    assert not retry["ok"] and retry["ingested_from_spool"] == 1
+    assert retry["pending"] == retry["status"]["audit_pending"] == 1
+    assert retry["status"] == hs._read_json(hs.config_dir() / "status_snapshot.json")
 
 
 def test_switch_logout_spool_and_unbound(local, mock_hub):

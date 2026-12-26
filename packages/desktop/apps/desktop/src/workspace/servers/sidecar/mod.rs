@@ -207,7 +207,7 @@ pub fn resolve_cli_command() -> (Option<Vec<String>>, BTreeMap<String, String>) 
 /// fast path lookup without spawning `--version` on the UI thread.
 pub fn cached_cli_command() -> Option<Vec<String>> {
     let (_, isolated) = server_flags();
-    let env = shell_env::service_env(isolated);
+    let env = shell_env::cached_service_env(isolated); // [QJ-ICH] Never wait for a login shell here.
     cli::resolve_fast(&env, isolated).filter(|c| !c.is_empty())
 }
 
@@ -588,6 +588,7 @@ fn dispatch_with(m: &Manager, event: Event, meta: DispatchMeta) {
 }
 
 fn spawn_connect(attempt: Attempt, mode: ConnectMode, policy: VersionPolicy, cancel: Arc<AtomicBool>) {
+    let started = rune::time::Instant::now();
     let _ = std::thread::Builder::new().name("opencode-sidecar".into()).spawn(move || {
         procwatch::alloc::tag_thread("desktop.server_sse");
         let Some(m) = MANAGER.get() else { return };
@@ -604,6 +605,7 @@ fn spawn_connect(attempt: Attempt, mode: ConnectMode, policy: VersionPolicy, can
                 return;
             }
             let data = connected.http.clone();
+            crate::launch::log_timing("sidecar.ready", started);
             dispatch_with(m, Event::ProbeSucceeded { attempt, data }, DispatchMeta::Connected(connected));
             return;
         }
@@ -611,6 +613,7 @@ fn spawn_connect(attempt: Attempt, mode: ConnectMode, policy: VersionPolicy, can
             Ok(connected) => {
                 if !cancel.load(Ordering::Acquire) && !m.disposed.load(Ordering::Acquire) {
                     let data = connected.http.clone();
+                    crate::launch::log_timing("sidecar.ready", started);
                     dispatch_with(m, Event::ConnectSucceeded { attempt, data }, DispatchMeta::Connected(connected));
                 }
             }
@@ -706,11 +709,6 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
     if let Some(saved) = shell_env::saved_service_env(&file, &env)
         && !saved.is_empty()
     {
-        let keys: Vec<&str> = saved.keys().map(String::as_str).collect();
-        eprintln!(
-            "opencode-rune: applying saved background service env keys: {}",
-            keys.join(", ")
-        );
         shell_env::apply_saved_service_env(&mut env, saved);
     }
 

@@ -129,67 +129,56 @@ fn spawn_direct(
     Ok(DetachedChild { pid, stderr, inner: DetachedInner::Direct(child) })
 }
 
-/// Whether OS process `pid` is still alive (matching `!stopped(pid)` via `process.kill(pid, 0)`
-/// in `packages/client/src/promise/service.ts:129-135`).
-#[allow(unsafe_code)]
+// [QJ-ICH] A KySec-protected process exists for discovery, but cannot be stopped.
 pub(super) fn is_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        // SAFETY: signal 0 only tests whether `pid` exists and is signalable.
-        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
-        if rc == 0 {
-            return true;
-        }
-        io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
-    #[cfg(windows)]
-    {
-        win::is_alive(pid)
+    match signal(pid, Signal::Check) {
+        Ok(result) => matches!(result, Outcome::Sent),
+        Err(err) => err.kind() == io::ErrorKind::PermissionDenied,
     }
 }
 
-/// Requests graceful shutdown of `pid`: `SIGTERM` on Unix, or `CTRL_BREAK_EVENT` (with a
-/// `WM_CLOSE` fallback for console-less processes) on Windows before callers escalate to
-/// [`terminate_force`] after a bounded grace deadline.
-///
-/// Returns `true` when a graceful termination signal was delivered (or the process is already
-/// gone) so the caller should wait through its shutdown grace period; returns `false` when no
-/// graceful channel existed on Windows so the caller can escalate directly to [`terminate_force`].
-#[allow(unsafe_code)]
-pub(super) fn terminate_graceful(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        // SAFETY: sends SIGTERM to the registered service PID (`pid > 0`).
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGTERM);
-        }
-        true
-    }
+pub(super) enum Signal { Check, Graceful, Force }
+
+pub(super) enum Outcome {
+    Sent,
+    AlreadyExited,
     #[cfg(windows)]
-    {
-        win::terminate_graceful(pid)
-    }
+    NoGracefulChannel,
 }
 
-/// Sends `SIGKILL` on Unix, or calls `TerminateProcess` on Windows (`promise/service.ts:153`).
+/// Keep EPERM as PermissionDenied, including on signal 0 during shutdown polling.
 #[allow(unsafe_code)]
-pub(super) fn terminate_force(pid: u32) {
-    if pid == 0 {
-        return;
-    }
+pub(super) fn signal(pid: u32, signal: Signal) -> io::Result<Outcome> {
+    if pid == 0 { return Ok(Outcome::AlreadyExited); }
     #[cfg(unix)]
-    // SAFETY: sends SIGKILL to the registered service PID after SIGTERM timed out.
-    unsafe {
-        libc::kill(pid as libc::pid_t, libc::SIGKILL);
+    {
+        let pid = libc::pid_t::try_from(pid).map_err(|_| io::ErrorKind::InvalidInput)?;
+        let sig = match signal {
+            Signal::Check => 0,
+            Signal::Graceful => libc::SIGTERM,
+            Signal::Force => libc::SIGKILL,
+        };
+        // SAFETY: a positive, representable PID never targets a process group.
+        if unsafe { libc::kill(pid, sig) } == 0 {
+            return Ok(Outcome::Sent);
+        }
+        let err = io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(libc::ESRCH) => Ok(Outcome::AlreadyExited),
+            Some(libc::EPERM) => Err(io::ErrorKind::PermissionDenied.into()),
+            _ => Err(err),
+        }
     }
     #[cfg(windows)]
-    win::terminate_force(pid);
+    {
+        match signal {
+            Signal::Check if !win::is_alive(pid) => return Ok(Outcome::AlreadyExited),
+            Signal::Graceful if !win::terminate_graceful(pid) => return Ok(Outcome::NoGracefulChannel),
+            Signal::Force => win::terminate_force(pid),
+            _ => {}
+        }
+        Ok(Outcome::Sent)
+    }
 }
 
 #[cfg(windows)]

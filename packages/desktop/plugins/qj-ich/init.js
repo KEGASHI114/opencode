@@ -40,7 +40,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const Servers = ctx.GetService("Servers");
     const state = {
         busy: false, status: null, error: "", activation: "", syncFailure: "", testChecks: null,
-        lastPrompt: "", confirmStop: false, timer: null, delay: 300, flushing: false, pickSeq: 0,
+        lastPrompt: "", confirmStop: false, audit: { phase: "idle" }, pickSeq: 0,
     };
     let titlebarItem = null;
 
@@ -114,8 +114,7 @@ module.exports = plugin.defineWindow((ctx) => {
         return { ok: false, error: I18n.T("status.failed") };
     }
 
-    async function refreshStatus() {
-        const result = await runSyncCli(["status"]);
+    function applyStatus(result) {
         state.status = result.ok ? result : null;
         if (!result.ok) state.error = result.error;
         if (result.ok && !result.logged_in) {
@@ -123,43 +122,52 @@ module.exports = plugin.defineWindow((ctx) => {
             state.syncFailure = "";
         }
         if (result.hub_url && !hubUrlEd.Text()) hubUrlEd.SetText(result.hub_url);
-        if (phase() === "out" || phase() === "change") {
-            if (state.timer) state.timer.cancel();
-            state.timer = null;
-            state.delay = 300;
-        } else if (!state.timer && !state.flushing) {
-            scheduleFlush();
-        }
         redraw();
     }
 
-    function scheduleFlush() {
-        if (state.timer) state.timer.cancel();
-        state.timer = task.delay(state.delay, async () => {
-            state.timer = null;
-            if (state.busy) {
-                scheduleFlush();
-                return;
-            }
-            await flushAudit();
-        });
+    function pendingAudit() {
+        return state.status && state.status.audit_pending > 0 && phase() !== "out" && phase() !== "change";
     }
 
-    async function flushAudit() {
-        if (state.flushing || phase() === "out" || phase() === "change") return;
-        state.flushing = true;
-        try {
-            const res = await runSyncCli(["flush-audit"]);
-            state.delay = res.ok && !(res.errors && res.errors.length) ? 300 : Math.min(1800, state.delay * 2);
-            await refreshStatus();
-        } finally {
-            state.flushing = false;
-            if (phase() !== "out" && phase() !== "change") scheduleFlush();
+    async function refreshStatus(onBoot) {
+        if (state.audit.phase === "flushing") return;
+        applyStatus(await runSyncCli(["status"]));
+        if (onBoot && pendingAudit()) return flushAudit();
+        if (state.audit.phase === "idle" || (state.audit.phase === "waiting" && !pendingAudit())) {
+            scheduleFlush(300);
         }
     }
 
+    function scheduleFlush(delay) {
+        if (state.audit.phase === "waiting") state.audit.timer.cancel();
+        state.audit = { phase: "idle" };
+        if (!pendingAudit()) return;
+        const timer = task.delay(delay, async () => {
+            if (state.audit.timer !== timer) return;
+            state.audit = { phase: "idle" };
+            if (state.busy) scheduleFlush(delay);
+            else await flushAudit(delay);
+        });
+        state.audit = { phase: "waiting", delay, timer };
+    }
+
+    async function flushAudit(previousDelay) {
+        if (state.audit.phase === "flushing" || phase() === "out" || phase() === "change") return;
+        const delay = previousDelay || state.audit.delay || 300;
+        if (state.audit.phase === "waiting") state.audit.timer.cancel();
+        state.audit = { phase: "flushing" };
+        const res = await runSyncCli(["flush-audit"]);
+        if (res.status && res.status.ok) {
+            applyStatus(res.status);
+        } else if (typeof res.pending === "number") {
+            // Older offline clients return counts without a status object.
+            applyStatus({ ...state.status, audit_pending: res.pending, audit_dead_letters: res.dead_letters });
+        }
+        scheduleFlush(res.ok && !(res.errors && res.errors.length) ? 300 : Math.min(1800, delay * 2));
+    }
+
     async function perform(action) {
-        if (state.busy || state.flushing) {
+        if (state.busy || state.audit.phase === "flushing") {
             Toast.Info(I18n.T("status.busy"));
             return;
         }
@@ -328,11 +336,20 @@ module.exports = plugin.defineWindow((ctx) => {
         return false;
     }
 
+    function taskAgent(item) {
+        const st = state.status;
+        const role = st && (st.role_capped ? st.installed_role : st.role);
+        if (role === "readonly" || role === "reviewer") {
+            if (item.id === "activity") return null;
+            if (item.id === "publicity") return "计划";
+        }
+        return item.agent;
+    }
+
     function launchTask(item) {
         if (!canChoose()) return;
-        const st = state.status;
-        const role = st.role_capped ? st.installed_role : st.role;
-        if (item.id === "activity" && (role === "readonly" || role === "reviewer")) {
+        const target = taskAgent(item);
+        if (!target) {
             Toast.Info(I18n.T("status.restricted"));
             return;
         }
@@ -341,7 +358,7 @@ module.exports = plugin.defineWindow((ctx) => {
             Toast.Info(I18n.T("status.draft"));
             return;
         }
-        const agent = Composer.SetAgent(item.agent);
+        const agent = Composer.SetAgent(target);
         const model = agent && Composer.TrySetModel("ich", item.profile);
         state.lastPrompt = I18n.T("task." + item.id + ".prompt");
         Composer.SetText(state.lastPrompt);
@@ -356,12 +373,12 @@ module.exports = plugin.defineWindow((ctx) => {
         task.spawn(async () => {
             const ok = await confirmCommit(seq, () => {
                 const chosen = Composer.Model();
-                return Composer.IsAgent(item.agent) && chosen && chosen.providerId === "ich" &&
+                return Composer.IsAgent(target) && chosen && chosen.providerId === "ich" &&
                     chosen.modelId === item.profile && Composer.Text().trim() === prompt.trim();
             });
             if (seq !== state.pickSeq) return;
             if (ok) {
-                Toast.Success(I18n.T("task." + item.id + ".title"), item.agent + " · ich/" + item.profile);
+                Toast.Success(I18n.T("task." + item.id + ".title"), target + " · ich/" + item.profile);
                 return;
             }
             Toast.Info(I18n.T("status.pick"));
@@ -497,6 +514,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function renderDraftTag(t) {
+        const target = taskAgent(t);
         return ui.row(
             {
                 key: `draft-task-${t.id}`,
@@ -511,7 +529,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 borderWidth: 1,
                 align: "center",
                 focusable: true,
-                help: I18n.T("task." + t.id + ".short") + " · " + t.agent,
+                help: target ? I18n.T("task." + t.id + ".short") + " · " + target : I18n.T("status.restricted"),
                 onPress: () => launchTask(t),
             },
             [
@@ -646,8 +664,13 @@ module.exports = plugin.defineWindow((ctx) => {
         },
     });
 
-    task.spawn(async () => {
-        await refreshStatus();
-        await flushAudit();
+    // [QJ-ICH] Contract 1.23 confines Workspace reads to the project. Check the external
+    // spool once at local execution boundaries, never on a home-screen polling loop.
+    ["succeeded", "failed", "interrupted"].forEach((outcome) => {
+        Server.OnEvent("session.execution." + outcome, { server: "local" }).Connect(() => {
+            if (!state.busy && state.audit.phase === "idle") task.spawn(flushAudit);
+        });
     });
+
+    task.spawn(() => refreshStatus(true));
 });

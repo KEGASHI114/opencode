@@ -104,8 +104,13 @@ pub(crate) fn brand_emblem(size: f32) -> El {
 }
 
 /// Renders the traditional square cinnabar chop seal (「衢江非遗」) placed beside the title plaque.
+pub(crate) fn brand_seal(p: &Pal, size: f32) -> El {
+    let seal = seal_image(size);
+    if p.dark { seal.radius(4.0).border(1.0, bronze(p).alpha(0.55)) } else { seal }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn brand_seal(size: f32) -> El {
+fn seal_image(size: f32) -> El {
     thread_local! {
         static SEAL: std::cell::OnceCell<Option<rune::Pixels>> = const { std::cell::OnceCell::new() };
     }
@@ -126,7 +131,7 @@ pub(crate) fn brand_seal(size: f32) -> El {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn brand_seal(size: f32) -> El {
+fn seal_image(size: f32) -> El {
     el().key("ich-brand-seal")
         .a11y_hidden()
         .size(size, size)
@@ -147,7 +152,7 @@ pub(crate) fn brand_medallion(p: &Pal, size: f32) -> El {
         .border(1.0, cinnabar(p).alpha(if p.dark { 0.28 } else { 0.18 }))
         .border_layout()
         .child(brand_emblem(size));
-    el()
+    let frame = el()
         .key("ich-brand-medallion")
         .padding(4.0)
         .radius(outer_r)
@@ -155,7 +160,15 @@ pub(crate) fn brand_medallion(p: &Pal, size: f32) -> El {
         .fill(p.layer1)
         .border(1.0, bronze(p).alpha(if p.dark { 0.44 } else { 0.42 }))
         .border_layout()
-        .elevate(p.raised)
+        .elevate(p.raised);
+    // [QJ-ICH] Keep both rings on CPU, without the extra blurred halo.
+    static CPU_ONLY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *CPU_ONLY.get_or_init(|| {
+        crate::appearance::renderer::effective_launch_renderer() == crate::settings::Renderer::Cpu
+    }) {
+        return frame.child(inner);
+    }
+    frame
         .box_shadow(Shadow {
             blur: 14.0,
             color: cinnabar(p).alpha(if p.dark { 0.24 } else { 0.13 }),
@@ -227,7 +240,7 @@ pub(crate) fn museum_backdrop(p: &Pal, show: bool) -> Vec<El> {
                 el().key("ich-landscape-dark")
                     .pin(Some(0.0), None, Some(0.0), Some(0.0))
                     .w_full()
-                    .h(210.0)
+                    .h(156.0)
                     .a11y_hidden()
                     .inert()
                     .pixels_fit(px, rune::SurfaceFit::Stretch)
@@ -244,7 +257,7 @@ pub(crate) fn museum_backdrop(p: &Pal, show: bool) -> Vec<El> {
                 el().key("ich-landscape-light")
                     .pin(Some(0.0), None, Some(0.0), Some(0.0))
                     .w_full()
-                    .h(210.0)
+                    .h(156.0)
                     .a11y_hidden()
                     .inert()
                     .pixels_fit(px, rune::SurfaceFit::Stretch)
@@ -349,7 +362,7 @@ pub(crate) fn draft_hero(p: &Pal, compact: bool) -> El {
                 .color(p.text)
                 .align(Align::Center),
         )
-        .child(brand_seal(if compact { 24.0 } else { 30.0 }));
+        .child(brand_seal(p, if compact { 24.0 } else { 30.0 }));
     let sub = row()
         .key("draft-hero-subtitle")
         .mt(9.0)
@@ -414,7 +427,7 @@ pub(crate) fn connect_hero(p: &Pal) -> El {
                         .color(p.text)
                         .align(Align::Center),
                 )
-                .child(brand_seal(22.0)),
+                .child(brand_seal(p, 22.0)),
         )
 }
 
@@ -444,7 +457,7 @@ pub(crate) fn splash_hero(p: &Pal, progress: f32) -> El {
                         .color(p.text)
                         .align(Align::Center),
                 )
-                .child(brand_seal(28.0)),
+                .child(brand_seal(p, 28.0)),
         )
         .child(track)
         .child(

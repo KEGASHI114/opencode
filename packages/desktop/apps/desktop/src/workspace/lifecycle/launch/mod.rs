@@ -536,6 +536,13 @@ fn first_reads_slow(s: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
+// [QJ-ICH] An explicitly empty source selects the offline build. Unset uses upstream defaults.
+pub(crate) fn skip_optional_plugins() -> bool {
+    static SKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SKIP.get_or_init(|| option_env!("OPENCODE_BROWSER_ENGINE_SOURCE").is_some_and(|s| s.trim().is_empty())
+        || std::env::var_os("QJ_ICH_DISABLE_UNNEEDED_PLUGINS").is_some_and(|v| v == "1"))
+}
+
 /// Runs post-launch browser work once `input.ready` arrives and the window is not waiting (or
 /// `ENGINE_FETCH_LATEST` elapsed): sweeps leftover import copies and starts the background fetch.
 #[cfg(not(target_arch = "wasm32"))]
@@ -551,7 +558,7 @@ fn engine_fetch(s: &mut App, tx: &mut Tx) {
     crate::surfaces::browser::cookie_import::sweep_left_copies();
     #[cfg(target_os = "macos")]
     boot::prewarm::schedule();
-    if !s.use_mock_browser() && s.plugins.plugin_available(crate::surfaces::browser::PLUGIN) {
+    if !skip_optional_plugins() && !s.use_mock_browser() && s.plugins.plugin_available(crate::surfaces::browser::PLUGIN) {
         s.workspace_panes.browser.host.fetch_in_background();
     }
 }
@@ -732,36 +739,41 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
     }
 }
 
-/// The windows' last step on the way out (`rune::fast_exit`), on the UI thread once every window's
-/// quit hook ran: the database's last write, an install-on-quit's helper (it must exist before this
-/// process ends), the launch trace, then a training build's profile. Rune's fast exit raises every
-/// thread to normal priority before the process ends itself, so an idle one can't hold it.
+// [QJ-ICH] Only fixed phase names and monotonic durations go to stderr.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn log_timing(phase: &'static str, started: Instant) {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ENABLED.get_or_init(|| ["QJ_ICH_DIAG_TIMING", "OPENCODE_LAUNCH_TRACE"].iter()
+        .any(|k| std::env::var_os(k).is_some_and(|v| v == "1"))) {
+        eprintln!("opencode-rune: {phase} {} ms", started.elapsed().as_millis());
+    }
+}
+
+/// Final UI-thread shutdown after all window quit hooks, before `rune::fast_exit`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn quit_last() {
+    let total = Instant::now();
+    let deadline = if cfg!(pgo_generate) { 120 } else if crate::updater::installs_on_quit() { 60 } else { 10 };
+    rune::exit_deadline(Duration::from_secs(deadline)); // [QJ-ICH] Bound plugin and sidecar teardown too.
     crate::updater::mark_quit_timing_once("quit_last");
-    // Clear an armed GPU startup probe marker before teardown so quitting cleanly while background
-    // GPU init is still pending is not misclassified as a crash on the next launch.
+    // Do not count quitting during GPU init as a startup crash.
     crate::appearance::disarm_gpu_probe_on_quit();
     // Run plugin `App.BeforeQuit` / `ctx.Disposing("quit")`, flush detached spawns, and clean temp dirs.
+    let started = Instant::now();
     crate::plugin_host::finish_app_quit();
+    log_timing("quit.plugin_finish", started);
     crate::updater::mark_quit_timing_once("plugin_finish");
-    // Release waiters on local server startup and stop the local daemon when the user turned
-    // off "Keep running in the background" (`opencode#66499`).
+    // Release startup waiters and respect "Keep running in the background" (opencode#66499).
+    let started = Instant::now();
     crate::servers::sidecar::shutdown_on_quit(crate::background_notice::should_stop_service_on_quit());
+    log_timing("quit.sidecar_stop", started);
     // First, so its threads have left their writes by the time the process ends.
     browser_pane::installer::quit();
     #[cfg(feature = "office")]
     crate::office::quit();
     rune::marks::mark("browser.engine.stopped");
-    let deadline = if cfg!(pgo_generate) {
-        120
-    } else if crate::updater::installs_on_quit() {
-        60
-    } else {
-        10
-    };
-    rune::exit_deadline(std::time::Duration::from_secs(deadline));
     crate::updater::mark_quit_timing_once("storage.close.start");
+    let started = Instant::now();
     // Landed and closed: the file's lock goes before the update helper takes over (skipping a
     // full WAL truncate checkpoint on update handoff while keeping WAL frames synced and durable).
     crate::storage::close_with(if crate::updater::installs_on_quit() || crate::updater::handoff_quit() {
@@ -769,6 +781,7 @@ pub(crate) fn quit_last() {
     } else {
         opencode_storage::FlushReason::Quit
     });
+    log_timing("quit.storage_close", started);
     rune::marks::mark("storage.flushed");
     crate::updater::mark_quit_timing_once("storage.close");
     if !crate::updater::installs_on_quit() {
@@ -780,4 +793,5 @@ pub(crate) fn quit_last() {
     trace::finish(crate::windows::opened());
     write_profile();
     crate::updater::flush_quit_timing();
+    log_timing("quit.total", total);
 }

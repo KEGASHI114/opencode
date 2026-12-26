@@ -34,6 +34,13 @@ pub(super) fn lookup_env(env: Option<&BTreeMap<String, String>>, key: &str) -> O
 #[cfg(unix)]
 static SHELL_ENV: OnceLock<Option<BTreeMap<String, String>>> = OnceLock::new();
 
+// [QJ-ICH] Managed launchers already provide the complete environment.
+#[cfg(unix)]
+fn inherit_env_only() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("QJ_ICH_INHERIT_ENV_ONLY").is_ok_and(|v| crate::servers::is_truthy_env(&v)))
+}
+
 /// Set by the AppImage runtime for Desktop itself. Tools that inherit them can mistake Desktop's
 /// AppImage for their own (`packages/client/src/service-contender.ts:13-14`, `opencode#67594`).
 const APPIMAGE_ENV: &[&str] = &["APPIMAGE", "APPDIR", "ARGV0", "OWD"];
@@ -56,13 +63,15 @@ fn strip_appimage_env(env: &mut BTreeMap<String, String>) {
 /// (`packages/desktop/src/main/lifecycle/environment.ts:49-60,136-147`,
 /// `packages/client/src/service-contender.ts:13-25`, `opencode#67594`).
 pub(super) fn service_env(isolated: bool) -> BTreeMap<String, String> {
+    let started = rune::time::Instant::now();
     let mut env = utf8_env_vars();
     strip_appimage_env(&mut env);
     #[cfg(unix)]
-    if let Some(shell_env) = SHELL_ENV.get_or_init(load_unix_shell_env) {
+    if !inherit_env_only() && let Some(shell_env) = SHELL_ENV.get_or_init(load_unix_shell_env) {
         apply_unix_shell_env(&mut env, shell_env);
     }
     apply_service_overrides(&mut env, isolated);
+    crate::launch::log_timing("sidecar.shell_env", started);
     env
 }
 
@@ -72,7 +81,7 @@ pub(super) fn cached_service_env(isolated: bool) -> BTreeMap<String, String> {
     let mut env = utf8_env_vars();
     strip_appimage_env(&mut env);
     #[cfg(unix)]
-    if let Some(Some(shell_env)) = SHELL_ENV.get() {
+    if !inherit_env_only() && let Some(Some(shell_env)) = SHELL_ENV.get() {
         apply_unix_shell_env(&mut env, shell_env);
     }
     apply_service_overrides(&mut env, isolated);
@@ -106,10 +115,14 @@ fn apply_service_overrides(env: &mut BTreeMap<String, String>, isolated: bool) {
 
 /// Full user environment merged with the cached Unix login-shell environment, for plugin child
 /// processes that need the user's shell `PATH` on GUI-launched macOS/Linux apps without sidecar-
-/// specific overrides. Returns `None` on Windows or when the login shell probe is unavailable.
+/// specific overrides, except when the launcher supplies the entire service environment.
+/// Returns `None` on Windows or when the login shell probe is unavailable.
 pub(super) fn login_env() -> Option<BTreeMap<String, String>> {
     #[cfg(unix)]
     {
+        if inherit_env_only() {
+            return Some(cached_service_env(super::server_flags().1));
+        }
         let shell_env = SHELL_ENV.get_or_init(load_unix_shell_env).as_ref()?;
         let mut env = utf8_env_vars();
         strip_appimage_env(&mut env);
@@ -472,7 +485,9 @@ pub(super) fn profiled() -> bool {
 
 fn protected(key: &str) -> bool {
     let key = key.to_ascii_uppercase();
-    key == "QJ_ICH_SERVICE_PROFILE"
+    matches!(key.as_str(), "QJ_ICH_SERVICE_PROFILE" | "XDG_CACHE_HOME" | "QJ_ICH_INHERIT_ENV_ONLY"
+        | "QJ_ICH_DIRECT_BUNDLED_CLI" | "QJ_ICH_CONFIG_DIR" | "QJ_ICH_DATA_DIR" | "QJ_ICH_AUDIT_SPOOL"
+        | "OPENCODE_ACCESSIBILITY" | "NO_AT_BRIDGE")
         || (profiled() && ["QJ_ICH_", "XDG_", "OPENCODE_"].iter().any(|prefix| key.starts_with(*prefix)))
 }
 
@@ -485,7 +500,8 @@ pub(super) fn stamp(env: &mut BTreeMap<String, String>, staged: Option<&std::pat
         "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT",
         "OPENCODE_DISABLE_MODELS_SNAPSHOT", "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_ENABLE_MODELS_FETCH",
         "QJ_ICH_CONFIG_DIR", "QJ_ICH_SYSTEM_DEFAULTS", "QJ_ICH_OPENCODE_CONFIG", "QJ_ICH_DATA_DIR",
-        "QJ_ICH_AUDIT_ENABLED", "QJ_ICH_AUDIT_SPOOL", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
+        "QJ_ICH_AUDIT_ENABLED", "QJ_ICH_AUDIT_SPOOL", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+        "XDG_CACHE_HOME", "QJ_ICH_INHERIT_ENV_ONLY", "OPENCODE_ACCESSIBILITY", "NO_AT_BRIDGE"] {
         if let Some(value) = lookup_env(Some(env), key) {
             hash.update(key.as_bytes());
             hash.update([0]);
