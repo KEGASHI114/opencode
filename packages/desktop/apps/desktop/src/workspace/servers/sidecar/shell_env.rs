@@ -477,7 +477,7 @@ fn protected(key: &str) -> bool {
 }
 
 pub(super) fn stamp(env: &mut BTreeMap<String, String>, staged: Option<&std::path::Path>) {
-    use sha2::{Digest, Sha256};
+    use rune_sha::Sha256;
     env.remove("QJ_ICH_SERVICE_PROFILE");
     if !profiled() { return; }
     let mut hash = Sha256::new();
@@ -494,5 +494,6 @@ pub(super) fn stamp(env: &mut BTreeMap<String, String>, staged: Option<&std::pat
         }
     }
     if let Some(binary) = staged { hash.update(binary.as_os_str().as_encoded_bytes()); }
-    env.insert("QJ_ICH_SERVICE_PROFILE".into(), format!("{:x}", hash.finalize()));
+    let hex: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    env.insert("QJ_ICH_SERVICE_PROFILE".into(), hex);
 }
