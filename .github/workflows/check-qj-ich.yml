@@ -136,6 +136,7 @@ jobs:
           node --check packages/desktop/plugins/qj-ich/init.js
           node .github/workflows/qj-ich-workbench.mjs
           node --check packages/desktop/plugins/updater/init.js
+          node --check packages/desktop/plugins/updater/runtime.js
           node --check packages/desktop/plugins/updater/whatsnew.js
           bash -n packages/desktop/apps/desktop/scripts/package-linux.sh
 
