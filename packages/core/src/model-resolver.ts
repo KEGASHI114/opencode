@@ -26,6 +26,8 @@ import type { RuntimeInfo } from "./model.js"
 import { Npm } from "@opencode/util/npm"
 import { isRecord } from "@opencode/util/record"
 import { Provider } from "./provider.js"
+import { acceptsLiteLLMToken, isLiteLLMProvider } from "./oauth/litellm.js"
+import { inheritedSettings, transcriptionEntrypoints } from "./model/inherit.js"
 import { ProviderPackages } from "./provider-packages.js"
 
 export class VariantUnavailableError extends Schema.TaggedError<VariantUnavailableError>()(
@@ -380,7 +382,9 @@ const CONNECTION_SETTINGS: Record<string, { package: string; keys: ReadonlyArray
 }
 
 const foreignConnectionKeys = (model: RuntimeInfo, specifier: string) => {
-  const connection = CONNECTION_SETTINGS[model.providerID]
+  // A provider declared with `canonical` copies its canonical provider's settings, so it takes the same exclusions.
+  const id = model.canonical ?? model.providerID
+  const connection = Object.hasOwn(CONNECTION_SETTINGS, id) ? CONNECTION_SETTINGS[id] : undefined
   return connection === undefined || specifier.startsWith(connection.package) ? [] : connection.keys
 }
 
@@ -417,12 +421,6 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
 })
 
 type MediaModel = ImageModel | VideoModel | DecisionModel | TranscriptionModel | SpeechModel
-
-// models.dev and Console name a transcription model's wire protocol instead of a provider package. The generic entrypoint
-// serves that protocol on any host at the model's base URL.
-const transcriptionEntrypoints: ReadonlyMap<string, string> = new Map([
-  ["@opencode/ai/protocols/openai-transcription", "@opencode/ai/providers/openai-compatible/transcriptions"],
-])
 
 /**
  * Builds an image, video, decision, transcription or speech model from its catalog package. The entrypoint
@@ -597,7 +595,15 @@ export const layer = Layer.effect(
     const prepare = Effect.fn("ModelResolver.prepare")(function* (selected: Info, variant?: VariantID) {
       const provider = yield* providers.get(selected.providerID)
       const selectedVariant = yield* withVariant(selected, variant)
-      const settings = Provider.mergeOverlay(provider?.settings, Provider.modelSettings(selectedVariant.settings))
+      const defaults = inheritedSettings(provider, selectedVariant.package)
+      const settings = Provider.mergeOverlay(defaults, Provider.modelSettings(selectedVariant.settings))
+      // A foreign endpoint can still use the provider's AWS region in its URL.
+      if (
+        typeof provider?.settings?.region === "string" &&
+        typeof settings?.baseURL === "string" &&
+        settings.region === undefined
+      )
+        settings.baseURL = yield* prepareProviderURL(selectedVariant, settings.baseURL, provider.settings)
       // [QJ-ICH] Recheck the actual chat/media route after applying variants,
       // before resolving credentials or loading a provider implementation.
       const policy = config?.managed?.()
@@ -660,6 +666,18 @@ export const layer = Layer.effect(
                 apiKey: Provider.isAISDK(selectedVariant.package) ? AISDK.IDENTITY_KEY : false,
               },
             }
+      const providerScope = {
+        id: selectedVariant.providerID,
+        canonical: selectedVariant.canonical ?? provider?.canonical,
+      }
+      if (isLiteLLMProvider(providerScope) && credential?.type === "oauth" && credential.methodID === "browser") {
+        // Resolve template placeholders before comparing the proxy URL with the one saved on the sign-in.
+        const resolved = yield* prepareProviderSettings(runtimeInfo, runtimeInfo.settings ?? {})
+        if (!acceptsLiteLLMToken(credential, resolved.baseURL, providerScope))
+          return yield* new Integration.AuthorizationError({
+            cause: new Error(`Sign in to ${selected.providerID} for its configured LiteLLM proxy.`),
+          })
+      }
       return {
         provider,
         credential,

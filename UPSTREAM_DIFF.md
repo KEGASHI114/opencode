@@ -1,6 +1,6 @@
 # Upstream Diff Ledger
 
-Base repository: `anomalyco/opencode` (MIT License, baseline commit `55249ec4`, version `2.5.1`).
+Base repository: `anomalyco/opencode` (MIT License, upgraded from baseline `55249ec4` `v2.5.1` to `e78283a2` `v2.6.7`, Rune `591bc516d5`).
 Use `[QJ-ICH]` markers in source where the format permits. This ledger also tracks generated files, data and removals.
 
 ## Privacy Boundary
@@ -85,4 +85,5 @@ The offline client, Hub and guide were delivered in the preceding commit. Batch 
 - In a split installation with a provider deny list, Core accepts the Hub user document only with matching bootstrap metadata, account, cache and key digests. These files rely on local OS permissions. They provide consistency checks and have no independent signature.
 - The queue reader consumes the shared spool and sibling `*.<owner>.held` files. Core prefixes event IDs with the owner digest and isolates completions observed under a different account in sibling `.held` files; `audit_queue.py` routes lines into `audit_queue_<owner>.db` only when both filename suffix and `event_id` prefix match the same pseudonymous owner digest (or `unattributed`), quarantining mismatched or malformed lines into `*.held.review` (`0600`) for administrator review. Switching accounts and appending audit events remain separate operations.
 - Pre-release polish (`v2.5.1-qj.1`): `packages/core/src/agent.ts` projects managed `hidden` flags in `list()` before the config agent plugin runs so cold-start `/api/agent` never exposes `build`/`plan`; `packages/desktop/plugins/qj-ich/init.js` retries `task.wait` readback with sequence cancellation after `SetAgent`/`TrySetModel` so slower frames confirm `Toast.Success` instead of firing an early warning toast.
+- Upstream rebase/merge (`v2.6.7-qj.1`): merged `anomalyco/opencode` `v2.6.7` (`e78283a2`, Rune `591bc516d5`) bringing Linux X11 XIM (`fcitx`/`ibus`), XI2 grab, D-Bus/Portal timeout, `TEXT_FILL` repaint loop, `OPENCODE_ACCESSIBILITY`, externalized `/usr/share/<slug>/i18n/*.{txt,spans}` locales, and fast content-addressed CLI staging (`stage-cache.json`); extended plugin contract to `1.23` (preserving upstream `1.22` `Composer.IsEmpty`/`Agent`/`SetAgent`/`Selection`/`SetSelection`/`RevealCaret`/`Submitted` alongside `IsAgent`/`TrySetModel`/`RefreshCatalogs`); updated `prebaked_en.json` and `web-plugin-records-en.json` dormant plugin records including `qj-ich`.
 - Rebuild both binaries together. ARM64 CI checks the plugin contract and packaged service against a local synthetic gateway. Verify the actual launcher, permissions, offline rendering, account changes and authorized model requests on the target VM before distribution.

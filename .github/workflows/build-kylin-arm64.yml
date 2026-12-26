@@ -21,7 +21,7 @@ on:
           - dev
           - stable
       version:
-        description: "Optional version override (e.g. 2.5.1-qj.0); leave blank for auto version"
+        description: "Optional version override (e.g. 2.6.7-qj.1); leave blank for auto version"
         type: string
         default: ""
   push:
@@ -92,7 +92,7 @@ jobs:
             version="${INPUT_VERSION:-}"
             if [ -z "$version" ]; then
               if [ "$channel" = "stable" ]; then
-                version="2.5.1-qj.${RUN_NUMBER}"
+                version="2.6.7-qj.${RUN_NUMBER}"
               else
                 version="0.0.0-dev-${RUN_NUMBER}"
               fi
@@ -304,6 +304,8 @@ jobs:
           printf '%s\n' "$deb_contents"
           grep -Eq 'usr/bin/qujiang-ich-assistant$' <<< "$deb_contents"
           grep -Eq 'usr/share/qujiang-ich-assistant/opencode-cli$' <<< "$deb_contents"
+          grep -Eq 'usr/share/qujiang-ich-assistant/i18n/zh\.txt$' <<< "$deb_contents"
+          grep -Eq 'usr/share/qujiang-ich-assistant/i18n/zh\.spans$' <<< "$deb_contents"
           grep -E 'share/applications/.*-cpu\.desktop$' <<< "$deb_contents"
 
           verify_dir=$(mktemp -d "$RUNNER_TEMP/deb-verify.XXXXXXXX")

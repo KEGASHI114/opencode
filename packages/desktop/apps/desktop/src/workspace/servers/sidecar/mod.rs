@@ -14,11 +14,13 @@
 #![deny(unsafe_code)]
 
 mod cli;
+pub mod host;
 mod probe;
 mod process;
 mod pty_handoff;
 mod service;
 mod shell_env;
+mod staging;
 #[cfg(windows)]
 pub(crate) mod trampoline;
 mod version_notice;
@@ -33,6 +35,7 @@ use opencode_kit::servers::HttpBase;
 use opencode_servers::sidecar::{self as machine, ConnectMode, Effect, Event, ReplyId};
 use rune::machine::Attempt;
 
+use host::SidecarHost;
 pub(crate) use version_notice::VERSION_NOTICE;
 
 /// How `ensure_service` enforces the bundled CLI version requirement.
@@ -90,16 +93,7 @@ fn wake_all() {
 /// Whether this process manages its own local OpenCode background service (windowed runs with no
 /// explicit --server, OPENCODE_SERVER_URL, --no-local-server / disabled local server, --fixture,
 /// or --demo).
-pub fn managed() -> bool {
-    static ENV_ALLOWED: OnceLock<bool> = OnceLock::new();
-    let allowed = *ENV_ALLOWED.get_or_init(|| {
-        !(crate::headless()
-            || super::has_explicit_server()
-            || crate::arg("--fixture").is_some()
-            || crate::demo::requested())
-    });
-    allowed && !super::local_server_disabled()
-}
+pub fn managed() -> bool { host::managed_allowed() && !host::local_server_disabled() }
 
 /// Starts (or restarts after [`disable`]) the background service machine, matching
 /// startSidecarProbe + BackgroundServiceMachine.make in official Desktop.
@@ -172,7 +166,7 @@ pub fn disable() {
     let Some(file) = registration_file(false, isolated, Some(&env)) else { return };
     let _ = std::thread::Builder::new().name("opencode-sidecar-stop".into()).spawn(move || {
         let _guard = STOP_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !super::local_server_disabled() {
+        if !host::local_server_disabled() {
             return;
         }
         if let Err(err) = service::stop(&file, service::PtyMode::Clear, service::DEFAULT_TIMING) {
@@ -240,6 +234,12 @@ pub(crate) fn bundled_probe_version() -> Option<String> {
     if reuse || isolated { None } else { cli::bundled_probe_version() }
 }
 
+/// Registration `service.json` path from the cached login-shell env (never spawns a shell).
+pub(crate) fn registration_file_cached() -> Option<PathBuf> {
+    let (reuse, isolated) = server_flags();
+    registration_file(reuse, isolated, Some(&shell_env::cached_service_env(isolated)))
+}
+
 /// Rejects `head_start` candidates conflicting with a published sidecar or `bundled_probe_version`.
 pub(crate) fn head_start_matches(candidate: &Server) -> bool {
     // [QJ-ICH] Only ensure_service can verify a managed build and its environment.
@@ -248,9 +248,15 @@ pub(crate) fn head_start_matches(candidate: &Server) -> bool {
         return false;
     }
     let Some(required) = bundled_probe_version() else { return true };
-    let (reuse, isolated) = server_flags();
-    registration_file(reuse, isolated, None)
+    registration_file_cached()
         .is_some_and(|file| probe::registration_matches(&file, &candidate.base, candidate.auth_header(), &required))
+}
+
+/// Whether a managed sidecar connect or reconnect attempt is currently in flight.
+pub(crate) fn is_starting() -> bool {
+    let Some(m) = MANAGER.get() else { return false };
+    let inner = m.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    inner.active && matches!(inner.state, machine::State::Connecting { .. } | machine::State::Reconnecting { .. })
 }
 
 /// Latest published local background service, if any (non-blocking).
@@ -307,7 +313,7 @@ pub fn observe_running_service(pid: Option<u32>, version: &str, expected_gen: u6
 }
 
 /// Handles the "Restart local server" action button on the version-mismatch toast.
-pub fn restart_from_toast(s: &mut crate::App, tx: &mut rune::Tx) {
+pub fn restart_from_toast(host: &mut dyn SidecarHost, tx: &mut rune::Tx) {
     if !managed() {
         return;
     }
@@ -315,21 +321,17 @@ pub fn restart_from_toast(s: &mut crate::App, tx: &mut rune::Tx) {
     if !m.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).active {
         return;
     }
-    if version_notice::restart_from_toast(s, tx) {
+    if version_notice::restart_from_toast(host, tx) {
         restart_bundled();
         wake_all();
     }
 }
 
 /// Records that toast `id` closed in this window so a dismissed mismatch is not re-emitted.
-pub fn toast_closed(s: &mut crate::App, id: u64) {
-    version_notice::toast_closed(s, id);
-}
+pub fn toast_closed(host: &mut dyn SidecarHost, id: u64) { version_notice::toast_closed(host, id); }
 
 /// Surfaces any pending sidecar retry notice or version-mismatch toast transition in this window.
-pub fn poll_notice(s: &mut crate::App, tx: &mut rune::Tx) {
-    version_notice::poll(s, tx, managed());
-}
+pub fn poll_notice(host: &mut dyn SidecarHost, tx: &mut rune::Tx) { version_notice::poll(host, tx, managed()); }
 
 fn report_retry_notice(notice: service::RetryNotice) {
     let Some(m) = MANAGER.get() else { return };
@@ -656,7 +658,7 @@ fn spawn_verify(attempt: Attempt, cancel: Arc<AtomicBool>) {
 fn probe_initial() -> Option<ConnectedService> {
     if shell_env::profiled() { return None; }
     let (reuse, isolated) = server_flags();
-    let file = registration_file(reuse, isolated, None)?;
+    let file = registration_file_cached()?;
     let required = bundled_probe_version();
     let found = service::discover(&file, required.as_deref())?;
     let password = found.endpoint.password.filter(|p| !p.is_empty())?;
@@ -689,9 +691,8 @@ fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, 
         }
         return service::state_dir_with(var).map(|d| d.join("opencode").join("service.json"));
     }
-    let state = if isolated { crate::dirs::data()? } else { service::state_dir_with(var)? };
-    let local = var("OPENCODE_DESKTOP_SERVER_CHANNEL").is_some_and(|v| v == "local");
-    let name = if local { "service-local.json" } else { "service.json" };
+    let state = if isolated { host::data_dir()? } else { service::state_dir_with(var)? };
+    let name = opencode_kit::local_service::registration_filename(var);
     Some(state.join("opencode").join(name))
 }
 
@@ -778,15 +779,7 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
         .ok_or_else(|| format!("Invalid background service URL: {}", discovered.endpoint.url))?;
 
     let running_version = discovered.version.or_else(|| service::read_info(&file).and_then(|i| i.version));
-    if mode == ConnectMode::Initial
-        && let (Some(staged), Some(bundled_ver)) = (resolved.staged_binary.clone(), resolved.version.clone())
-        && let Some(running_ver) = running_version.as_deref()
-    {
-        let keep = cli::kept_stages(&bundled_ver, Some(running_ver));
-        let _ = std::thread::Builder::new()
-            .name("opencode-cli-clean".into())
-            .spawn(move || cli::clean_stages(&staged, &keep));
-    }
+    cli::spawn_clean_stages(mode, &resolved, running_version.as_deref(), discovered.pid, discovered.adopted_existing);
 
     let adopted = running_version.map(|version| version_notice::AdoptedService {
         pid: Some(discovered.pid),
