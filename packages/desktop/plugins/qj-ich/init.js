@@ -14,10 +14,10 @@ const LABEL = Object.freeze({ size: 11, lineHeight: 16, color: "text-muted" });
 const CARD = Object.freeze({ w: "full", pad: 12, gap: 8, radius: 10, fill: "surface-1", border: "border-base", borderWidth: 1 });
 
 const QUICK_TASKS = [
-    { id: "activity", agent: "活动材料专员", profile: "writer", tone: "accent" },
-    { id: "publicity", agent: "宣传文案专员", profile: "writer", tone: "status-warning" },
-    { id: "archive", agent: "名录台账助手", profile: "default", tone: "status-info" },
-    { id: "review", agent: "材料校对员", profile: "writer", tone: "status-success" },
+    { id: "activity", agent: "执行", profile: "writer", tone: "accent" },
+    { id: "publicity", agent: "执行", profile: "writer", tone: "status-warning" },
+    { id: "archive", agent: "计划", profile: "default", tone: "status-info" },
+    { id: "review", agent: "计划", profile: "writer", tone: "status-success" },
 ];
 const PROFILES = ["default", "writer", "vision", "fast"];
 
@@ -496,16 +496,14 @@ module.exports = plugin.defineWindow((ctx) => {
         });
     }
 
-    function renderDraftCard(t) {
+    function renderDraftTag(t) {
         return ui.row(
             {
                 key: `draft-task-${t.id}`,
-                grow: 1,
-                shrink: true,
-                minW: 0,
-                pad: 12,
-                gap: 10,
-                radius: 10,
+                px: 13,
+                py: 6,
+                gap: 7,
+                radius: 999,
                 fill: "surface-1",
                 hover: "surface-hover",
                 press: "surface-selected",
@@ -513,18 +511,12 @@ module.exports = plugin.defineWindow((ctx) => {
                 borderWidth: 1,
                 align: "center",
                 focusable: true,
+                help: I18n.T("task." + t.id + ".short") + " · " + t.agent,
                 onPress: () => launchTask(t),
             },
             [
-                ui.col({ w: 3, h: 34, radius: 2, fill: t.tone }, []),
-                ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
-                    ui.row({ align: "center", gap: 6 }, [
-                        ui.text(I18n.T("task." + t.id + ".title"), { size: 13.5, weight: "semibold", lineHeight: 19, color: "text-strong" }),
-                        ui.text(I18n.T("task." + t.id + ".tag"), { size: 10.5, lineHeight: 15, color: "text-faint" }),
-                    ]),
-                    ui.text(I18n.T("task." + t.id + ".short"), { size: 12, lineHeight: 17, color: "text-muted", wrap: true }),
-                ]),
-                ui.text("→", { size: 13, lineHeight: 18, color: "text-faint" }),
+                ui.col({ w: 6, h: 6, radius: 3, fill: t.tone }, []),
+                ui.text(I18n.T("task." + t.id + ".title"), { size: 12.5, weight: "medium", lineHeight: 17, color: "text-strong" }),
             ]
         );
     }
@@ -534,7 +526,7 @@ module.exports = plugin.defineWindow((ctx) => {
         const items = [
             ui.col({ w: 6, h: 6, radius: 3, fill: current === "ready" ? "status-success" : "status-warning" }, []),
             ui.col({ grow: 1, shrink: true, minW: 0 }, [
-                ui.text(I18n.T("badge." + current) + " " + identity(), BODY),
+                ui.text(I18n.T("badge." + current) + (identity() ? " · " + identity() : ""), BODY),
             ]),
         ];
         if (current === "ready" || current === "key" || current === "error") {
@@ -548,31 +540,23 @@ module.exports = plugin.defineWindow((ctx) => {
                 task.spawn(refreshStatus);
             },
         }));
-        return ui.row({ key: "draft-status", w: "full", wrap: true, pad: 9, gap: 8, align: "center" }, items);
+        return ui.row({ key: "draft-status", w: "full", wrap: true, px: 4, py: 4, gap: 8, align: "center" }, items);
     }
 
     function renderDraftQuickTasks(view) {
         const narrow = Boolean(Layout.Narrow());
         const ver = `${changed.Version()}:${state.busy}:${narrow}:${I18n.Locale().id}`;
         return view.Memo("qj-ich-draft-tasks", ver, () => {
-            const grid = narrow
-                ? ui.col({ key: "draft-grid-col", w: "full", gap: 8 }, QUICK_TASKS.map(renderDraftCard))
-                : ui.col({ key: "draft-grid", w: "full", gap: 10 }, [
-                      ui.row({ key: "draft-row-0", w: "full", gap: 10 }, [
-                          renderDraftCard(QUICK_TASKS[0]),
-                          renderDraftCard(QUICK_TASKS[1]),
-                      ]),
-                      ui.row({ key: "draft-row-1", w: "full", gap: 10 }, [
-                          renderDraftCard(QUICK_TASKS[2]),
-                          renderDraftCard(QUICK_TASKS[3]),
-                      ]),
-                  ]);
+            const tags = ui.row(
+                { key: "draft-tag-row", w: "full", gap: 8, wrap: true, align: "center", justify: "center" },
+                QUICK_TASKS.map(renderDraftTag)
+            );
             const bar = renderDraftStatus();
-            const items = [grid];
+            const items = [tags];
             if (bar) {
                 items.push(bar);
             }
-            return ui.col({ key: "draft-ich-wrap", w: "full", gap: 10 }, items);
+            return ui.col({ key: "draft-ich-wrap", w: "full", gap: 12 }, items);
         });
     }
 

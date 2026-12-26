@@ -31,18 +31,18 @@ PROFILE_LABELS = {
 
 # OpenCode v2 registers markdown agents under their frontmatter `name` field when present.
 DEFAULT_AGENT_BY_ROLE = {
-    "editor": "活动材料专员",
-    "reviewer": "材料校对员",
-    "readonly": "名录台账助手",
-    "admin": "活动材料专员",
+    "editor": "执行",
+    "reviewer": "计划",
+    "readonly": "计划",
+    "admin": "执行",
 }
 
 
 def default_agent_for_role(role: str | None) -> str:
     """Return the recommended default primary agent ID for a given RBAC role."""
     if not role:
-        return "活动材料专员"
-    return DEFAULT_AGENT_BY_ROLE.get(role.strip().lower(), "活动材料专员")
+        return "执行"
+    return DEFAULT_AGENT_BY_ROLE.get(role.strip().lower(), "执行")
 
 
 def build_mcp_servers(

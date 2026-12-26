@@ -18,7 +18,7 @@ import urllib.request
 
 PACKAGE = Path("packages/qj-ich").resolve()
 ROLES = ("editor", "reviewer", "readonly", "admin")
-AGENTS = {"活动材料专员", "宣传文案专员", "名录台账助手", "材料校对员"}
+AGENTS = {"执行", "计划"}
 
 
 def compile_role(role, mode):
@@ -162,7 +162,7 @@ def live(cli, root, role, gateway):
                 continue
             agents = [row["id"] for row in rows if not row.get("hidden") and row.get("mode") != "subagent"]
             assert not {"build", "plan"} & set(agents), f"{role} exposed hidden dev agent during startup: {agents}"
-            if set(agents) == AGENTS and len(agents) == 4 and agents[0] == default_agent:
+            if set(agents) == AGENTS and len(agents) == 2 and agents[0] == default_agent:
                 profiles = {row["id"] for row in models if row["providerID"] == "ich"}
                 if {"default", "writer", "vision", "fast"} <= profiles:
                     assert not {"unapproved", "project-only"} & profiles

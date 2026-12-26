@@ -158,8 +158,8 @@ await timers.at(-1).run()
 assert.equal(timers.at(-1).seconds, 300)
 const grid = flatten(cards.render(view))
 for (const [id, expected, profile] of [
-  ["activity", "活动材料专员", "writer"], ["publicity", "宣传文案专员", "writer"],
-  ["archive", "名录台账助手", "default"], ["review", "材料校对员", "writer"],
+  ["activity", "执行", "writer"], ["publicity", "执行", "writer"],
+  ["archive", "计划", "default"], ["review", "计划", "writer"],
 ]) {
   grid.find((item) => item.key === "draft-task-" + id).onPress()
   await settle()
@@ -172,7 +172,7 @@ const launch = grid.find((item) => item.key === "draft-task-archive").onPress
 agent = undefined; model = undefined; commitDelay = 3
 grid.find((item) => item.key === "draft-task-publicity").onPress()
 await settle()
-assert.equal(agent, "宣传文案专员")
+assert.equal(agent, "执行")
 assert.deepEqual(model, { providerId: "ich", modelId: "writer" })
 assert.equal(notices.at(-1)[0], "success")
 // Rapid card switch cancels the stale confirmation toast.
@@ -184,7 +184,7 @@ assert.equal(notices.length, beforeRapid + 1)
 assert.equal(notices.at(-1)[0], "success")
 assert.equal(notices.at(-1)[1], strings["task.archive.title"])
 commitDelay = 0
-agent = "材料校对员"
+agent = "执行"
 draft = "unfinished"
 launch()
 assert.equal(draft, "unfinished")

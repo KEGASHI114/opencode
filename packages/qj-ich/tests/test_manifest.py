@@ -37,7 +37,7 @@ def test_compile_default_manifest_editor():
     assert compiled["update"] == "disable"
     assert compiled["share"] == "disabled"
     assert compiled["model"] == "ich/default"
-    assert compiled["default_agent"] == "活动材料专员"
+    assert compiled["default_agent"] == "执行"
 
     # Custom metadata key stripped
     assert "privacy_tier" not in compiled["providers"]["basalt"]
@@ -108,8 +108,8 @@ def test_readonly_policy_timeout_and_mcp_cli(tmp_path: Path):
     assert {"action": "mcp.use", "resource": "qj-ich-archive", "effect": "allow"} in compiled["policies"]
     assert {"action": "tool.use", "resource": "qj-ich-docx_fill_activity_docx:*", "effect": "deny"} in compiled["policies"]
     assert {"action": "tool.use", "resource": "websearch:*", "effect": "deny"} in compiled["policies"]
-    assert cm.default_agent_for_role("readonly") == "名录台账助手"
-    assert cm.default_agent_for_role("reviewer") == "材料校对员"
+    assert cm.default_agent_for_role("readonly") == "计划"
+    assert cm.default_agent_for_role("reviewer") == "计划"
 
     # Guard: every default agent ID must match an actual agent markdown frontmatter `name` (or stem).
     registered_ids: set[str] = set()

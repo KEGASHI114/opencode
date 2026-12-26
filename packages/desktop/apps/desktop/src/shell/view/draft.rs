@@ -137,8 +137,8 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     // on Frame 1 so there is zero vertical jump.
     let fallback_h = (panel_h > 0.0).then(|| if *s.diag.debug { (panel_h - 28.0).max(0.0) } else { panel_h });
     let draft_h = rune::memo::layout_with("draft", |r| r[3]).or(fallback_h);
-    // [QJ-ICH] Sit slightly higher so the ICH emblem plaque, composer, and 2×2 quick-task grid fit cleanly.
-    let above_h = draft_h.map(|h| (0.12 * h - 48.0).max(4.0));
+    // [QJ-ICH] Sit at balanced museum optical height above the compact tag row and ink landscape.
+    let above_h = draft_h.map(|h| (0.16 * h - 48.0).max(8.0));
     let compact_hero = (width > 0.0 && width < 640.0) || draft_h.is_some_and(|h| h < 660.0);
     let show_folder = width > 560.0;
     let missing = crate::location_missing::replaces_composer(s);
@@ -214,6 +214,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         .grow(1.0)
         .w_full()
         .children(crate::speech::listening(s).then(draft_heading))
+        .children(super::brand::museum_backdrop(p, width == 0.0 || width >= 720.0))
         .child(super::brand::top_cinnabar_rule(p))
         .children(super::brand::corner_ornaments(p, width == 0.0 || width >= 760.0));
     let header = row().key("header").h(48.0).pl(14.0).center_y().child(collapsed_slot(s));
